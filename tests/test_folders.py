@@ -49,7 +49,7 @@ def test_videos_move_between_folders(client, tmp_path):
     assert r.status_code == 200 and r.json()["folder"] == films
     data = library(client)
     assert {v["id"]: v["folder"] for v in data["videos"]} == {"aaa": films, "bbb": None}
-    assert data["folders"] == [{"id": films, "name": "Фільми", "count": 1}]
+    assert data["folders"] == [{"id": films, "name": "Фільми", "locked": False, "count": 1, "open": False}]
 
     assert client.post("/api/videos/aaa/folder", json={"folder": None}).json()["folder"] is None
     assert client.post("/api/videos/aaa/folder", json={"folder": "nope"}).status_code == 404
@@ -84,7 +84,7 @@ def test_folders_survive_restart(tmp_path):
         c.post("/api/videos/aaa/folder", json={"folder": films})
     with make_client(tmp_path) as c:
         data = library(c)
-        assert data["folders"] == [{"id": films, "name": "Фільми", "count": 1}]
+        assert data["folders"] == [{"id": films, "name": "Фільми", "locked": False, "count": 1, "open": False}]
         assert data["videos"][0]["folder"] == films
 
 

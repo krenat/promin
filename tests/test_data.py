@@ -159,7 +159,7 @@ def test_json_files_of_an_older_version_are_brought_over(tmp_path):
         data = c.get("/api/videos").json()
         assert [(v["id"], v["folder"]) for v in data["videos"]] == [("bbb", None), ("aaa", "f1")]
         assert data["videos"][1]["info"] == {"width": 320, "height": 240}
-        assert data["folders"] == [{"id": "f1", "name": "Фільми", "count": 1}]
+        assert data["folders"] == [{"id": "f1", "name": "Фільми", "locked": False, "count": 1, "open": False}]
         assert [e["video_id"] for e in c.get("/api/queue").json()["queue"]] == ["bbb", "aaa"]
         assert c.get("/api/settings").json()["encoding"] == NEW_ENCODING
         # A projector paired before `seen` was recorded counts from its pairing.

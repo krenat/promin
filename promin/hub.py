@@ -35,6 +35,12 @@ class Hub:
         self.tv: Optional[WebSocket] = None
         self.remotes: Set[WebSocket] = set()
         self.state: Optional[PlayerState] = None
+        # Whose screen the projector is (see routes.deps.who), and the video of a locked
+        # folder that a phone with the folder open sent there. That screen alone may fetch
+        # this one video without the folder's password; it keeps the right across a
+        # reconnect, so a film is not cut off by a blink of the network.
+        self.tv_who: Optional[str] = None
+        self.granted: Optional[str] = None
 
     @staticmethod
     async def send(ws: WebSocket, message: Dict[str, Any]) -> None:

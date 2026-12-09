@@ -1,5 +1,6 @@
 // The remote: the connection to the server, the projector's state and the control panel.
 
+import { isLocked } from './folders.js';
 import { renderList } from './library.js';
 import { linkUsed } from './link.js';
 import { renderQueue } from './queue.js';
@@ -79,8 +80,16 @@ export function updateRemote() {
   upNext.textContent = state.queue.length ? 'Далі: ' + displayName(state.queue[0].name) : '';
 }
 
+// What "previous" and "next" step through. A password is never crossed by a step: from a
+// cartoon the next video is not one of a locked folder, even while that folder is open here;
+// inside a locked folder the steps stay inside it.
 function readyVideos() {
-  return state.videos.filter(function (v) { return v.status === 'ready'; });
+  var playing = state.tvState && state.tvState.video_id;
+  var inside = null;
+  state.videos.forEach(function (v) { if (v.id === playing && isLocked(v.folder)) inside = v.folder; });
+  return state.videos.filter(function (v) {
+    return v.status === 'ready' && (inside ? v.folder === inside : !isLocked(v.folder));
+  });
 }
 
 function currentIndex(ready) {

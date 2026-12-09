@@ -5,7 +5,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from .deps import MEMBER, Svc
+from .deps import MEMBER, Svc, Who
 
 router = APIRouter()
 
@@ -24,10 +24,16 @@ async def get_queue(svc: Svc) -> Dict[str, Any]:
 
 
 @router.post("/api/queue", status_code=201, dependencies=MEMBER)
-async def add_to_queue(body: QueueAdd, svc: Svc) -> Dict[str, Any]:
-    item = svc.videos.get(body.video_id)
+async def add_to_queue(body: QueueAdd, svc: Svc, who: Who) -> Dict[str, Any]:
+    item = svc.video_for(body.video_id, who)
     if not item or item["status"] != "ready":
         raise HTTPException(404, "Це відео недоступне")
+    if svc.folders.is_locked(item["folder"]):
+        # The queue is shared and plays by itself: what is behind a password would start
+        # after a cartoon, with nobody asked. Such a video is only ever started by hand.
+        raise HTTPException(
+            409, "Відео із замкненої теки в чергу не додаються: вмикайте їх кнопкою «На проектор»"
+        )
     try:
         svc.queue.add(item["id"])
     except ValueError as exc:

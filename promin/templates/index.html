@@ -82,6 +82,8 @@
   <div id="folder-tools" hidden>
     <button id="folder-rename" class="outline" type="button">Перейменувати теку</button>
     <button id="folder-delete" class="outline" type="button">Видалити теку</button>
+    <button id="folder-password" class="outline" type="button">Поставити пароль</button>
+    <button id="folder-unprotect" class="outline" type="button" hidden>Зняти пароль</button>
   </div>
   <div id="select-bar" hidden>
     <button id="select-start" class="outline" type="button">Вибрати кілька</button>
@@ -97,6 +99,20 @@
     <h2 id="move-title"></h2>
     <div id="move-options"></div>
     <button id="move-cancel" class="outline" type="button">Скасувати</button>
+  </dialog>
+
+  <dialog id="pass-dialog" aria-labelledby="pass-title">
+    <form id="pass-form">
+      <h2 id="pass-title"></h2>
+      <p class="hint" id="pass-hint"></p>
+      <!-- Not type=password: a browser would offer to remember it, and then fill it in for
+           whoever holds the phone. The dots are drawn by the style sheet. -->
+      <input id="pass-input" class="secret" type="text" aria-label="Пароль теки" autocomplete="off"
+             autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="200">
+      <p id="pass-error" role="alert"></p>
+      <button id="pass-ok" class="primary" type="submit"></button>
+      <button id="pass-cancel" class="outline" type="button">Скасувати</button>
+    </form>
   </dialog>
 
 </main>

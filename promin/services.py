@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .accounts import SessionStore, UserStore
 from .auth import Auth, LoginLimiter
@@ -22,6 +22,7 @@ from .encoding import Encoding, EncodingStore
 from .hub import WS_UNAUTHORIZED, Hub
 from .legacy import import_json
 from .library import PUBLIC_KEYS, FolderStore, QueueStore, Video, VideoStore, remove_files
+from .locks import Unlocks
 from .playback import Playback
 from .shortener import Shortener
 from .shortener import create as create_shortener
@@ -54,11 +55,14 @@ class Services:
     hub: Hub
     playback: Playback
     tvtest: TvTest
+    unlocks: Unlocks
+    folder_limiter: LoginLimiter  # wrong folder passwords from one address
 
     @classmethod
     def create(cls, settings: Settings) -> Services:
         db = Database(settings.data_dir / DB_NAME)
         videos = VideoStore(db)
+        folders = FolderStore(db)
         queue = QueueStore(db)
         hub = Hub()
         # A wrong value in the environment must not stop the service either.
@@ -78,7 +82,7 @@ class Services:
             settings=settings,
             db=db,
             videos=videos,
-            folders=FolderStore(db),
+            folders=folders,
             queue=queue,
             encoding=encoding,
             transcoder=Transcoder(settings, videos, encoding),
@@ -93,7 +97,9 @@ class Services:
             pair_start_limiter=LoginLimiter(PAIR_STARTS_PER_WINDOW, PAIR_CODE_TTL),
             link_limiter=LoginLimiter(LINKS_PER_HOUR, 3600),
             hub=hub,
-            playback=Playback(hub, queue, videos),
+            playback=Playback(hub, queue, videos, folders),
+            unlocks=Unlocks(),
+            folder_limiter=LoginLimiter(),
             tvtest=TvTest(db),
         )
 
@@ -141,7 +147,51 @@ class Services:
             if not self.folders.remove(folder_id):
                 return False
             self.videos.clear_folder(folder_id)
-            return True
+        self.unlocks.close_all(folder_id)
+        return True
+
+    # ----------------------------------------------------------- locked folders
+
+    def hidden_folders(self, who: str) -> Set[str]:
+        """The locked folders that this session (see routes.deps.who) has not opened: it is
+        told nothing of what is inside them."""
+        return {
+            folder_id for folder_id in self.folders.locked_ids()
+            if not self.unlocks.is_open(who, folder_id)
+        }
+
+    def video_for(self, video_id: str, who: str) -> Optional[Video]:
+        """A video as this session may know it: one inside a locked folder that the session
+        has not opened reads as missing, like one that does not exist."""
+        item = self.videos.get(video_id)
+        if item is None or item["folder"] in self.hidden_folders(who):
+            return None
+        return item
+
+    def keep_showing(self, video_ids: Set[str]) -> None:
+        """Called when these videos go behind a password. One that the projector is showing
+        right now stays its to show: otherwise the film would break off on the wall and the
+        queue would start the next one by itself."""
+        playing = self.hub.state["video_id"] if self.hub.state else None
+        if playing is not None and playing in video_ids:
+            self.hub.granted = playing
+
+    async def set_folder_lock(self, folder_id: str, hashed: Optional[Tuple[str, str, int]]) -> bool:
+        """Locks a folder with a password (as UserStore.hashed makes it), changes the
+        password, or with None takes the lock off. Everyone who had the folder open has to
+        enter the password again. False if there is no such folder."""
+        with self.db.transaction():
+            if not self.folders.set_lock(folder_id, hashed):
+                return False
+            inside = self.videos.in_folder(folder_id)
+            # Nothing behind a password waits in the shared queue.
+            queue_changed = hashed is not None and self.queue.remove_videos(inside)
+        if hashed is not None:
+            self.keep_showing(inside)
+        self.unlocks.close_all(folder_id)
+        if queue_changed:
+            await self.playback.queue_changed()
+        return True
 
     # ------------------------------------------------------------- connections
 

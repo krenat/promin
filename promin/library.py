@@ -5,7 +5,7 @@ import json
 import secrets
 import sqlite3
 import time
-from typing import Any, List, Literal, Optional, Set, TypedDict
+from typing import Any, List, Literal, Optional, Set, Tuple, TypedDict
 from urllib.parse import unquote
 
 from .config import Settings
@@ -50,6 +50,15 @@ class Video(TypedDict):
 class Folder(TypedDict):
     id: str
     name: str
+    locked: bool  # has a password: its videos are shown only to a phone that entered it
+
+
+class FolderLock(TypedDict):
+    """The password of a locked folder, as stored: only a hash, with what it takes to check it."""
+
+    salt: str
+    hash: str
+    rounds: int
 
 
 class QueueEntry(TypedDict):
@@ -133,6 +142,10 @@ class VideoStore:
             ]
         return removed
 
+    def in_folder(self, folder_id: str) -> Set[str]:
+        """The ids of the videos of a folder."""
+        return {row["id"] for row in self.db.all("SELECT id FROM videos WHERE folder = ?", (folder_id,))}
+
     def clear_folder(self, folder_id: str) -> None:
         """Leaves the videos of a folder without one."""
         self.db.run("UPDATE videos SET folder = NULL WHERE folder = ?", (folder_id,))
@@ -157,8 +170,37 @@ class FolderStore:
         self.db = db
 
     def list(self) -> List[Folder]:
-        items = [Folder(id=row["id"], name=row["name"]) for row in self.db.all("SELECT * FROM folders")]
+        items = [
+            Folder(id=row["id"], name=row["name"], locked=row["hash"] is not None)
+            for row in self.db.all("SELECT * FROM folders")
+        ]
         return sorted(items, key=lambda f: f["name"].casefold())
+
+    def lock(self, folder_id: Optional[str]) -> Optional[FolderLock]:
+        """The password of a folder as stored; None if it has none or there is no such folder."""
+        if folder_id is None:
+            return None
+        row = self.db.one(
+            "SELECT salt, hash, rounds FROM folders WHERE id = ? AND hash IS NOT NULL", (folder_id,)
+        )
+        if row is None:
+            return None
+        return FolderLock(salt=row["salt"], hash=row["hash"], rounds=row["rounds"])
+
+    def is_locked(self, folder_id: Optional[str]) -> bool:
+        return self.lock(folder_id) is not None
+
+    def locked_ids(self) -> Set[str]:
+        return {row["id"] for row in self.db.all("SELECT id FROM folders WHERE hash IS NOT NULL")}
+
+    def set_lock(self, folder_id: str, hashed: Optional[Tuple[str, str, int]]) -> bool:
+        """Stores a password (as UserStore.hashed makes it) or, with None, takes the lock
+        off. False if there is no such folder."""
+        salt, digest, rounds = hashed or (None, None, None)
+        return self.db.run(
+            "UPDATE folders SET salt = ?, hash = ?, rounds = ? WHERE id = ?",
+            (salt, digest, rounds, folder_id),
+        ) > 0
 
     def exists(self, folder_id: Optional[str]) -> bool:
         if folder_id is None:
@@ -233,7 +275,9 @@ class QueueStore:
             return self._entries(conn)
 
     def playable(self) -> List[QueuedVideo]:
-        """The queue as phones show it: its entries whose videos can be played, in order."""
+        """The queue as phones show it: its entries whose videos can be played, in order.
+        A video in a locked folder is never one of them: the queue is shared and plays by
+        itself, so nothing behind a password may wait in it."""
         return [
             QueuedVideo(
                 entry=row["entry"], video_id=row["id"], name=row["name"],
@@ -242,7 +286,8 @@ class QueueStore:
             for row in self.db.all(
                 "SELECT queue.entry, videos.id, videos.name, videos.duration, videos.thumb,"
                 " videos.thumb_v FROM queue JOIN videos ON videos.id = queue.video_id"
-                " WHERE videos.status = 'ready' ORDER BY queue.position"
+                " LEFT JOIN folders ON folders.id = videos.folder"
+                " WHERE videos.status = 'ready' AND folders.hash IS NULL ORDER BY queue.position"
             )
         ]
 

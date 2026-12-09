@@ -293,16 +293,32 @@ body.selecting .quality { display: none; }
 #folder-tools { display: flex; gap: 8px; margin: -4px 0 12px; }
 #folder-tools button { min-height: 40px; padding: 0 14px; font-size: 14px; }
 details.menu .pop button.neutral { color: var(--text); }
-#move-dialog {
+#move-dialog, #pass-dialog {
   width: min(360px, calc(100vw - 32px)); padding: 16px; border: 1px solid var(--line);
   border-radius: var(--radius); background: var(--panel); color: var(--text);
 }
-#move-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
-#move-dialog h2 { margin: 0 0 12px; font-size: 16px; overflow-wrap: anywhere; }
+#move-dialog::backdrop, #pass-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
+#move-dialog h2, #pass-dialog h2 { margin: 0 0 12px; font-size: 16px; overflow-wrap: anywhere; }
 #move-options { display: grid; gap: 8px; max-height: 50vh; overflow-y: auto; }
 #move-options button { text-align: left; padding: 0 16px; }
 #move-options button[aria-current="true"] { border-color: var(--accent); }
 #move-cancel { width: 100%; margin-top: 12px; }
+
+/* ---------- locked folders ---------- */
+.chip .lock { width: 14px; height: 14px; margin: 0 6px -2px 0; fill: currentColor; }
+#folder-tools { flex-wrap: wrap; }
+#pass-dialog .hint { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
+#pass-input {
+  width: 100%; height: 48px; padding: 0 16px; font: inherit; font-size: 18px;
+  color: var(--text); background: var(--bg); border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+#pass-input:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Typed as dots, see the note in the page. */
+#pass-input.secret { -webkit-text-security: disc; }
+#pass-error { min-height: 20px; margin: 8px 0; color: var(--danger); font-size: 14px; }
+#pass-ok, #pass-cancel { width: 100%; }
+#pass-cancel { margin-top: 8px; }
 
 /* ---------- watch queue ---------- */
 .actions { gap: 4px; }
