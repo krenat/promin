@@ -2,7 +2,7 @@
 
 import { api, failureText } from '../api.js';
 import { el } from '../dom.js';
-import { folderById, openMoveDialog, renderFolders, visibleVideos } from './folders.js';
+import { folderById, isLocked, lockLeftOpen, openMoveDialog, renderFolders, visibleVideos } from './folders.js';
 import { openPlayer } from './player.js';
 import { addToQueue } from './queue.js';
 import { canCast, command } from './remote.js';
@@ -115,13 +115,16 @@ function renderCard(item) {
       command('load', { video_id: item.id });
     });
     actions.appendChild(cast);
-    var add = el('button', 'outline queue-add');
-    add.type = 'button';
-    add.title = 'Додати в чергу';
-    add.setAttribute('aria-label', 'Додати в чергу: ' + item.name);
-    add.innerHTML = ICON_ADD;
-    add.addEventListener('click', function () { addToQueue(item.id, add); });
-    actions.appendChild(add);
+    // The queue is shared and plays by itself, so what is behind a password never waits in it.
+    if (!isLocked(item.folder)) {
+      var add = el('button', 'outline queue-add');
+      add.type = 'button';
+      add.title = 'Додати в чергу';
+      add.setAttribute('aria-label', 'Додати в чергу: ' + item.name);
+      add.innerHTML = ICON_ADD;
+      add.addEventListener('click', function () { addToQueue(item.id, add); });
+      actions.appendChild(add);
+    }
   } else if (item.status === 'error' && state.canManage) {
     var again = el('button', 'outline', 'Повторити');
     again.type = 'button';
@@ -174,8 +177,11 @@ export function refresh() {
       schedule(data);
       state.videos = data.videos;
       state.folders = data.folders || [];
-      // A folder deleted elsewhere: back to all videos.
-      if (state.currentFolder !== 'all' && state.currentFolder !== 'none' && !folderById(state.currentFolder)) {
+      var locking = lockLeftOpen();
+      if (locking) return locking;
+      // A folder deleted elsewhere, or a locked one that is not open (any more): back to all videos.
+      var current = folderById(state.currentFolder);
+      if (state.currentFolder !== 'all' && state.currentFolder !== 'none' && (!current || (current.locked && !current.open))) {
         state.currentFolder = 'all';
       }
       if (state.currentFolder === 'none' && !state.folders.length) state.currentFolder = 'all';

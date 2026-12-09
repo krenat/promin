@@ -19,6 +19,7 @@ function standIn() {
 }
 
 globalThis.document = standIn();
+globalThis.window = standIn();
 globalThis.localStorage = { getItem: function () { return null; }, setItem: function () {} };
 globalThis.location = { host: 'localhost', protocol: 'http:', href: '' };
 // Requests never answer: only what runs while the script loads is checked.

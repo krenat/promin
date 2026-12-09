@@ -10,7 +10,7 @@ from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
 
 from ..hub import REMOTE_ACTIONS, WS_DISMISSED, WS_REPLACED, WS_UNAUTHORIZED, clean_state
 from ..services import Services
-from .deps import page, services
+from .deps import page, services, who
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +39,7 @@ async def websocket(ws: WebSocket) -> None:
         await ws.close(code=WS_UNAUTHORIZED)
         return
     ws.state.device_id = user.get("device_id")
+    ws.state.who = who(ws)
     if role == "tv":
         await serve_tv(svc, ws)
     elif role == "remote" and user["role"] != "device":  # a projector only shows
@@ -54,6 +55,8 @@ async def serve_tv(svc: Services, ws: WebSocket) -> None:
     hub, tvtest = svc.hub, svc.tvtest
     # There is one projector: a new connection takes over and the previous one is closed.
     previous, hub.tv, hub.state = hub.tv, ws, None
+    if hub.tv_who != ws.state.who:  # another screen: what the last one was handed is not its
+        hub.tv_who, hub.granted = ws.state.who, None
     if tvtest.status == "running":  # the page that was running the check is gone
         tvtest.fail("Сторінку проектора відкрили заново під час перевірки")
     if previous is not None:
@@ -102,6 +105,7 @@ async def dismiss_tv(svc: Services) -> None:
     paired; taking that away is done on the users page."""
     hub, tvtest = svc.hub, svc.tvtest
     tv, hub.tv, hub.state = hub.tv, None, None
+    hub.tv_who = hub.granted = None
     if tv is None:
         return
     if tvtest.status == "running":
@@ -131,7 +135,7 @@ async def serve_remote(svc: Services, ws: WebSocket) -> None:
         while True:
             message = await ws.receive_json()
             if isinstance(message, dict) and message.get("type") == "command":
-                error = await remote_command(svc, message)
+                error = await remote_command(svc, message, ws.state.who)
                 if error:
                     await hub.send(ws, {"type": "error", "message": error})
     except WebSocketDisconnect:
@@ -144,9 +148,10 @@ async def serve_remote(svc: Services, ws: WebSocket) -> None:
         hub.remotes.discard(ws)
 
 
-async def remote_command(svc: Services, message: Dict[str, Any]) -> str:
+async def remote_command(svc: Services, message: Dict[str, Any], sender: str) -> str:
     """Passes one command of a remote to the projector. Returns what to tell the remote if
-    it could not be done, or an empty string."""
+    it could not be done, or an empty string. `sender` is whose remote it is (see deps.who):
+    a video of a locked folder is shown only for a phone that has the folder open."""
     hub = svc.hub
     action = message.get("action")
     if action not in REMOTE_ACTIONS:
@@ -158,12 +163,15 @@ async def remote_command(svc: Services, message: Dict[str, Any]) -> str:
         return ""
     if action == "next":
         return "" if await svc.playback.play_next() else "Черга порожня"
-    command: Dict[str, Any] = {"type": "command", "action": action}
     if action == "load":
-        item = svc.videos.get(str(message.get("video_id")))
+        item = svc.video_for(str(message.get("video_id")), sender)
         if not item or item["status"] != "ready":
             return "Це відео недоступне"
-        command.update(video_id=item["id"], name=item["name"])
+        await svc.playback.show(item)
+        return ""
+    command: Dict[str, Any] = {"type": "command", "action": action}
+    if action == "stop":
+        hub.granted = None
     elif action in ("seek", "seek_by", "volume"):
         value = message.get("value")
         if isinstance(value, bool) or not isinstance(value, (int, float, str)):

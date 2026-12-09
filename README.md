@@ -18,7 +18,7 @@ The interface is in Ukrainian.
 - automatic transcoding with ffmpeg to H.264, 1080p unless the settings say otherwise;
 - a `/tv` page for the projector's browser and a `/` page for the phone;
 - playback on the projector controlled from the phone over WebSocket;
-- folders, one level deep;
+- folders, one level deep, and a password on a folder to keep some videos away from children;
 - a shared watch queue: the projector plays the next video by itself;
 - users with roles, and projectors paired with a QR code or a short one-time link instead of a password.
 
@@ -89,6 +89,19 @@ All settings are environment variables; `.env.example` lists and describes them.
 - Create a folder with the plus at the end of the row; rename or delete the folder that is open with the buttons under the row. Deleting a folder keeps its videos: they stay in the library without a folder.
 - Move a video with "move to folder" in its card menu. A video uploaded while a folder is open goes into that folder.
 - Any user with a login manages folders; a paired projector cannot.
+
+### Locked folders
+
+A folder can be locked with a password, for videos that children should not start and that nobody should start by a slip of a finger.
+
+- Open a folder and press "set a password" under the row of folders. The password is at least 4 characters and may be a PIN; only its hash is stored.
+- Videos of a locked folder are not in "all", cannot be added to the watch queue, and leave the queue when the folder is locked. Without the password the server tells nothing about them: not the list, not the files, not the thumbnails, not even how many there are.
+- Clicking a locked folder asks for the password and opens it for that phone only. The folder locks again when another folder is chosen, when the page is left or reloaded, after the page was out of sight for two minutes, and after 30 minutes without use. A restart of the server locks every folder.
+- "To the projector" works from inside an open folder: the projector gets that one video and nothing else of the folder. "Next" and "previous" on the remote never step across a password.
+- Renaming or deleting a locked folder, changing its password or taking it off takes having the folder open. A video can be moved into a locked folder without the password, since that only hides it.
+- Wrong passwords are limited to 5 per 15 minutes from one address.
+- A forgotten folder password: an administrator opens the folder with the password of their own login and sets a new one.
+- What it does not hide: while a video of a locked folder plays on the projector, every remote shows its name.
 
 ## Encoding settings
 

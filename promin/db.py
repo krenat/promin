@@ -17,7 +17,8 @@ log = logging.getLogger(__name__)
 DB_NAME = "promin.db"
 
 # Raise SCHEMA_VERSION and add a step to Database._migrate when the tables change.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# The tables as version 1 made them; the steps in Database._migrate bring them up to date.
 SCHEMA = """
 CREATE TABLE videos (
     id TEXT PRIMARY KEY,
@@ -168,6 +169,15 @@ class Database:
             )
         if version < 1:
             conn.executescript("BEGIN;" + SCHEMA + "PRAGMA user_version=1; COMMIT;")
+        if version < 2:
+            # A folder may be locked: its password is kept the way users' passwords are.
+            conn.executescript(
+                "BEGIN;"
+                "ALTER TABLE folders ADD COLUMN salt TEXT;"
+                "ALTER TABLE folders ADD COLUMN hash TEXT;"
+                "ALTER TABLE folders ADD COLUMN rounds INTEGER;"
+                "PRAGMA user_version=2; COMMIT;"
+            )
 
     @staticmethod
     def _set_aside(path: Path) -> None:

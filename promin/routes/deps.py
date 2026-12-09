@@ -32,6 +32,16 @@ def require_auth(conn: HTTPConnection, svc: Svc) -> Principal:
 User = Annotated[Principal, Depends(require_auth)]
 
 
+def who(conn: HTTPConnection) -> str:
+    """Which session or paired projector is asking: the public half of its cookie. Locked
+    folders are opened for one of these, not for a user on all their phones. Only means
+    something after the cookie was checked, so routes that use it name AUTH or stricter."""
+    return conn.cookies.get(COOKIE_NAME, "").partition(".")[0]
+
+
+Who = Annotated[str, Depends(who)]
+
+
 def require_member(user: User) -> Principal:
     """A person with a login, as opposed to a paired projector."""
     if user["role"] == "device":
