@@ -168,6 +168,14 @@ class Services:
             return None
         return item
 
+    def keep_showing(self, video_ids: Set[str]) -> None:
+        """Called when these videos go behind a password. One that the projector is showing
+        right now stays its to show: otherwise the film would break off on the wall and the
+        queue would start the next one by itself."""
+        playing = self.hub.state["video_id"] if self.hub.state else None
+        if playing is not None and playing in video_ids:
+            self.hub.granted = playing
+
     async def set_folder_lock(self, folder_id: str, hashed: Optional[Tuple[str, str, int]]) -> bool:
         """Locks a folder with a password (as UserStore.hashed makes it), changes the
         password, or with None takes the lock off. Everyone who had the folder open has to
@@ -175,10 +183,11 @@ class Services:
         with self.db.transaction():
             if not self.folders.set_lock(folder_id, hashed):
                 return False
+            inside = self.videos.in_folder(folder_id)
             # Nothing behind a password waits in the shared queue.
-            queue_changed = hashed is not None and self.queue.remove_videos(
-                self.videos.in_folder(folder_id)
-            )
+            queue_changed = hashed is not None and self.queue.remove_videos(inside)
+        if hashed is not None:
+            self.keep_showing(inside)
         self.unlocks.close_all(folder_id)
         if queue_changed:
             await self.playback.queue_changed()

@@ -16,6 +16,8 @@ from .deps import MEMBER, Svc, User, Who, client_address
 
 router = APIRouter()
 
+UNLOCK_PASSWORD_MAX = 4096  # what is hashed at most when a folder is opened
+
 
 class FolderName(BaseModel):
     name: str
@@ -82,8 +84,10 @@ async def move_video(video_id: str, body: VideoFolder, svc: Svc, who: Who) -> Di
         raise HTTPException(404, "Теку не знайдено")
     if not svc.video_for(video_id, who) or not svc.videos.update(video_id, folder=body.folder):
         raise HTTPException(404, "Відео не знайдено")
-    if svc.folders.is_locked(body.folder) and svc.queue.remove_videos({video_id}):
-        await svc.playback.queue_changed()
+    if svc.folders.is_locked(body.folder):
+        svc.keep_showing({video_id})
+        if svc.queue.remove_videos({video_id}):
+            await svc.playback.queue_changed()
     item = svc.videos.get(video_id)
     if item is None:  # deleted a moment ago
         raise HTTPException(404, "Відео не знайдено")
@@ -110,12 +114,15 @@ async def unlock_folder(
         raise HTTPException(429, "Забагато спроб. Спробуйте знову за 15 хвилин.")
     # Counted before it is checked, as a login is: parallel guesses do not get past the limit.
     attempt = svc.folder_limiter.fail(ip)
-    password = body.password[:FOLDER_PASSWORD_MAX]
-    digest = await asyncio.to_thread(
-        hash_password, password, bytes.fromhex(lock["salt"]), lock["rounds"]
-    )
-    right = same(digest, lock["hash"])
-    if not right and user["role"] == "admin":
+    password = body.password
+    # A folder password is never this long; a login password may be (PROMIN_TOKEN has no limit).
+    right = False
+    if len(password) <= FOLDER_PASSWORD_MAX:
+        digest = await asyncio.to_thread(
+            hash_password, password, bytes.fromhex(lock["salt"]), lock["rounds"]
+        )
+        right = same(digest, lock["hash"])
+    if not right and user["role"] == "admin" and len(password) <= UNLOCK_PASSWORD_MAX:
         right = await svc.auth.check_password(user["username"], password)
     if not right:
         raise HTTPException(403, "Неправильний пароль")

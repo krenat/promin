@@ -16,6 +16,7 @@ from helpers import (
     sign_in,
     start_pairing,
     stored,
+    tv_state,
     video_ids,
 )
 from promin.db import DB_NAME, SCHEMA, Database
@@ -325,6 +326,37 @@ def test_the_projector_keeps_its_video_across_a_reconnect_but_another_screen_doe
             remote.send_json({"type": "command", "action": "disconnect"})
             assert remote.receive_json()["connected"] is False
     assert projector.get("/media/adult").status_code == 404
+
+
+def test_a_video_that_goes_behind_a_password_while_it_plays_is_not_cut_off(client, projector, tmp_path):
+    folder = client.post("/api/folders", json={"name": "Кіно"}).json()["id"]
+    for video_id in ("film", "other"):
+        add_fake_video(client, tmp_path, video_id)
+        client.post("/api/videos/%s/folder" % video_id, json={"folder": folder})
+    pairing = start_pairing(projector)
+    client.post("/api/pair/approve", json=pair_key(pairing))
+    pair_status(projector, pairing["token"])
+    with projector.websocket_connect("/ws?role=tv") as tv, client.websocket_connect("/ws?role=remote") as remote:
+        assert remote.receive_json()["connected"] is True
+        load(remote, "film")
+        assert tv.receive_json()["video_id"] == "film"
+        tv.send_json(tv_state(video_id="film", name="film.mp4", paused=False))
+        assert remote.receive_json()["video_id"] == "film"
+        assert client.put("/api/folders/%s/password" % folder, json={"password": PIN}).status_code == 204
+        assert projector.get("/media/film").status_code == 200
+        assert projector.get("/media/other").status_code == 404
+
+
+def test_a_long_login_password_still_opens_a_folder(tmp_path):
+    token = "t" * 300
+    with make_client(tmp_path, login=False, token=token) as c:
+        c.follow_redirects = False
+        assert sign_in(c, password=token).status_code == 303
+        folder = locked_folder(c, tmp_path, "adult")
+        lock(c, folder)
+        assert unlock(c, folder, token[:200]).status_code == 403
+        assert unlock(c, folder, token).status_code == 204
+        assert unlock(c, folder, "x" * 5000).status_code == 403
 
 
 def test_the_queue_never_starts_a_video_that_went_behind_a_password(client, tmp_path):

@@ -9,7 +9,7 @@ import { api, failureText } from '../api.js';
 import { el } from '../dom.js';
 import { refresh, renderList } from './library.js';
 import { askPassword } from './password.js';
-import { closePlayer } from './player.js';
+import { closePlayer, player } from './player.js';
 import { setSelecting, updateSelectBar } from './selection.js';
 import { state } from './state.js';
 import { displayName, message } from './ui.js';
@@ -89,7 +89,8 @@ function chooseFolder(id) {
     button: 'Відкрити',
     action: function (password) {
       return api('POST', '/api/folders/' + id + '/unlock', { password: password }, 'Не вдалося відкрити теку.');
-    }
+    },
+    undo: function () { api('POST', '/api/folders/' + id + '/lock').catch(function () {}); }
   }).then(refresh).then(function () { setFolder(id); });
 }
 
@@ -203,6 +204,13 @@ function leaveLocked() {
   closePlayer();
   setFolder('all');
 }
+
+// The server closes a folder that is not used for a while, and a film that is paused or
+// already loaded asks it for nothing. While one is being watched here, the list is read
+// now and then, which counts as use.
+setInterval(function () {
+  if (isLocked(state.currentFolder) && !player.hidden && document.visibilityState === 'visible') refresh();
+}, 5 * 60 * 1000);
 
 var hiddenAt = 0;
 document.addEventListener('visibilitychange', function () {

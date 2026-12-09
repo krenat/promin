@@ -11,7 +11,8 @@ var pending = null;  // what the open dialog is asking for
 
 // Asks for a password and hands it to `options.action`, which returns a promise. While that
 // fails, its explanation is shown and the dialog stays; once it succeeds the dialog closes
-// and the promise returned here resolves. It never settles if the person cancels.
+// and the promise returned here resolves. It never settles if the person cancels; if they
+// cancel while the action is still under way and it then succeeds, `options.undo` is called.
 // `options.reveal` shows what is typed: a new password is typed once, so it has to be seen.
 export function askPassword(options) {
   document.getElementById('pass-title').textContent = options.title;
@@ -23,7 +24,7 @@ export function askPassword(options) {
   input.className = options.reveal ? '' : 'secret';
   error.textContent = '';
   return new Promise(function (resolve) {
-    pending = { action: options.action, resolve: resolve };
+    pending = { action: options.action, undo: options.undo, resolve: resolve };
     dialog.showModal();
     input.focus();
   });
@@ -36,7 +37,11 @@ document.getElementById('pass-form').addEventListener('submit', function (e) {
   ok.disabled = true;
   error.textContent = '';
   job.action(input.value).then(function (result) {
-    if (pending === job) dialog.close();
+    if (pending !== job) {  // cancelled meanwhile: what was asked for is not wanted any more
+      if (job.undo) job.undo();
+      return;
+    }
+    dialog.close();
     job.resolve(result);
   }, function (failure) {
     if (pending !== job) return;

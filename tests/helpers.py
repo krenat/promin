@@ -39,7 +39,8 @@ def make_clip(path: Path, size: str = "320x240", extra: tuple = ()) -> bytes:
 
 def make_client(tmp_path: Path, login: bool = True, **overrides) -> TestClient:
     overrides.setdefault("disk_reserve_bytes", 0)
-    settings = Settings(data_dir=tmp_path, token=TOKEN, **overrides)
+    overrides.setdefault("token", TOKEN)
+    settings = Settings(data_dir=tmp_path, **overrides)
     client = TestClient(create_app(settings))
     if login:
         # Sessions live in the data directory, so the cookie also works in an app started later.
