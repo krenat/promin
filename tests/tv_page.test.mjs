@@ -385,7 +385,9 @@ test('the end of a video is reported before the page forgets what was playing', 
 function answer(page, status, id) {
   const asked = page.request('GET', '/media/' + (id || 'aaa'));
   assert.equal(asked.headers.Range, 'bytes=0-0');
-  if (status) asked.respond(status); else asked.fail();
+  if (!status) { asked.fail(); return; }
+  asked.respond(status);
+  assert.equal(asked.aborted, true);  // the headers were the answer: the body is not downloaded
 }
 
 function asks(page) {
@@ -503,11 +505,58 @@ test('a download that broke off is never counted against the video', () => {
   page.video.at(250);
   for (let attempt = 1; attempt <= 6; attempt++) {
     page.video.fail(2);
-    page.advance(30000);
+    page.advance(2000 * attempt);
     answer(page, 206);
   }
+  assert.equal(asks(page), 6);
   assert.deepEqual(page.socket.take('ended'), []);
   assert.equal(page.screen(), 'playing');
+});
+
+test('a video that breaks again and again with the server there is given up in the end', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(250);
+  for (let attempt = 1; attempt <= 20; attempt++) {
+    page.video.fail(2);
+    page.advance(Math.min(2000 * attempt, 30000));
+    answer(page, 206);
+    assert.equal(asks(page), attempt);
+    assert.deepEqual(page.socket.take('ended'), [], 'reload ' + attempt);
+  }
+  page.video.fail(2);
+  page.advance(30000);
+  answer(page, 206);
+  assert.deepEqual(page.socket.take('ended'), [{ type: 'ended', video_id: 'aaa' }]);
+});
+
+test('a pause or a play pressed while a video is being reloaded decides how it comes back', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(250);
+  page.video.fail(2);
+  page.socket.command('pause');
+  assert.equal(page.el('status').className, '');
+  const plays = page.video.plays;
+  page.advance(2000);
+  answer(page, 0);          // still away: the next attempt remembers the pause too
+  page.advance(4000);
+  answer(page, 206);
+  page.video.loaded(600);
+  assert.equal(page.video.plays, plays);
+  assert.equal(page.video.currentTime, 250);
+  assert.equal(page.socket.state().paused, true);
+
+  const other = connectedPage();
+  playing(other);
+  other.video.at(250);
+  other.socket.command('pause');
+  other.video.fail(2);
+  other.socket.command('play');
+  const before = other.video.plays;
+  other.advance(2000);
+  answer(other, 206);
+  assert.equal(other.video.plays, before + 1);
 });
 
 test('a video the server no longer has counts as over at once', () => {
@@ -606,6 +655,15 @@ test('a video that plays, is paused, or is still downloading is left alone', () 
   loading.video.at(250);
   for (let second = 1; second <= 60; second++) { loading.video.downloaded = 250 + second / 10; loading.advance(1000); }
   assert.equal(asks(loading), 0);
+
+  // The header of a long film on a slow network: nothing to play or to count for a
+  // minute, but data keeps arriving.
+  const header = connectedPage();
+  header.socket.command('load', { video_id: 'aaa', name: 'Фільм.mp4' });
+  for (let second = 1; second <= 60; second++) { header.video.emit('progress'); header.advance(1000); }
+  assert.equal(asks(header), 0);
+  header.advance(23000);  // and then it stops arriving
+  assert.equal(asks(header), 1);
 });
 
 test('playback that ran dry is held until ten seconds are downloaded ahead', () => {
@@ -680,6 +738,13 @@ test('a hold ends with the end of the video, a full buffer, a press or a seek', 
   assert.equal(full.video.paused, true);
   full.advance(1000);
   assert.equal(full.video.paused, false);
+
+  const idle = held();          // nor does a browser that downloads nothing while paused
+  idle.video.downloaded = 590.5;
+  idle.advance(4000);
+  assert.equal(idle.video.paused, true);
+  idle.advance(1000);
+  assert.equal(idle.video.paused, false);
 
   const pressed = held();
   pressed.socket.command('play');

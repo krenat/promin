@@ -44,11 +44,15 @@
   // is there, and still it does not play) are counted, and after a few the video is given
   // up on.
   var MAX_ERRORS = 3;
+  // Reloads that the server answered and that brought no ten seconds of playback: a
+  // video that breaks at the same place every time must not hold the queue for ever.
+  var MAX_RELOADS = 20;
   var RETRY_STEP = 2000;    // every reload in a row waits this much longer,
   var RETRY_LIMIT = 30000;  // up to this
   var ASK_TIMEOUT = 10000;  // a server silent for this long is away
   var errorCount = 0;       // the video's own failures in a row
-  var tries = 0;            // reloads in a row, whatever the cause
+  var tries = 0;            // attempts in a row, whatever the cause: each waits longer
+  var reloads = 0;          // reloads in a row with the server there
   var errorTimer = null;
   var asking = null;        // the request that asks the server whether it has the video
   var pending = null;       // the reload that is waiting: {item, position, soft, quiet}
@@ -186,6 +190,7 @@
 
   function play() {
     holding = false;  // a person who presses play is not made to wait for the reserve
+    if (pending) pending.quiet = false;  // and the video being reloaded will play
     var result = video.play();
     if (result && result['catch']) {
       result['catch'](function (error) {
@@ -204,6 +209,8 @@
   }
 
   function pause() {
+    // A video that is being reloaded stays paused when it is back.
+    if (pending) { pending.quiet = true; setBuffering(false); }
     if (!holding) { video.pause(); return; }
     // The element is paused already, so the browser will not say that it paused.
     holding = false;
@@ -278,9 +285,10 @@
     if (end > holdEnd + 0.1) { holdEnd = end; holdGrew = now; }
     var duration = video.duration;
     var whole = duration && isFinite(duration) && end >= duration - 0.5;
-    // The reserve is there; or the rest of the video is; or the browser keeps no more
-    // than it has (nothing arrives, yet there is something to play).
-    if (ahead >= holdGoal || whole || (ahead >= 2 && now - holdGrew >= HOLD_IDLE)) {
+    // The reserve is there; or the rest of the video is; or nothing more arrives: the
+    // browser keeps no more than it has, or does not download while paused. Then it is
+    // left to itself, and a connection that really hangs is the watchdog's to notice.
+    if (ahead >= holdGoal || whole || now - holdGrew >= HOLD_IDLE) {
       play();
       return;
     }
@@ -343,6 +351,7 @@
     broken = false;
     errorCount = 0;
     tries = 0;
+    reloads = 0;
     lastPosition = 0;
     resumeAt = 0;
     holding = false;
@@ -397,10 +406,18 @@
     asking = function () { over = true; clearTimeout(timer); xhr.abort(); };
     xhr.open('GET', mediaUrl());
     xhr.setRequestHeader('Range', 'bytes=0-0');
-    xhr.onload = function () {
+    function read() {
       var ok = xhr.status === 200 || xhr.status === 206;
       answer(ok ? 'there' : xhr.status === 404 ? 'gone' : 'away');
+    }
+    // The headers answer the question. The body is not waited for: something in between
+    // that ignores Range would send the whole video.
+    xhr.onreadystatechange = function () {
+      if (over || xhr.readyState !== 2 || !xhr.status) return;
+      read();
+      xhr.abort();
     };
+    xhr.onload = read;
     xhr.onerror = function () { answer('away'); };
     xhr.send();
   }
@@ -433,6 +450,7 @@
       }
       away = false;
       if (!job.soft && ++errorCount > MAX_ERRORS) { finished(); return; }
+      if (++reloads > MAX_RELOADS) { finished(); return; }
       pending = null;
       reload(job.item, job.position, job.quiet);
     });
@@ -451,7 +469,11 @@
     updateBar();
     if (!current || resumeAt > 0 || !(video.currentTime > 0)) return;
     // Ten seconds of playback past the failure: the trouble is over.
-    if ((errorCount || tries) && video.currentTime > errorPosition + 10) { errorCount = 0; tries = 0; }
+    if ((errorCount || tries) && video.currentTime > errorPosition + 10) {
+      errorCount = 0;
+      tries = 0;
+      reloads = 0;
+    }
     if (buffering && !video.paused && !video.seeking && video.currentTime !== lastPosition) flowing();
     lastPosition = video.currentTime;
   }
@@ -464,6 +486,7 @@
 
   function seekBy(seconds) {
     errorCount = 0;
+    reloads = 0;
     seekTo(video.currentTime + seconds);
   }
 
@@ -597,6 +620,7 @@
       pause();
     } else if (action === 'seek') {
       errorCount = 0;
+      reloads = 0;
       seekTo(command.value);
     } else if (action === 'seek_by') {
       seekBy(command.value);
@@ -958,6 +982,9 @@
   });
   video.addEventListener('seeked', function () { movedAt = Date.now(); sendState(); });
   video.addEventListener('waiting', waiting);
+  // Data is arriving, even if nothing can be played or counted yet: the header of a long
+  // film alone takes a while on a slow network.
+  video.addEventListener('progress', function () { aliveAt = Date.now(); });
   video.addEventListener('playing', flowing);
   video.addEventListener('volumechange', sendState);
   video.addEventListener('loadedmetadata', function () {

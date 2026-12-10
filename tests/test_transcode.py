@@ -486,3 +486,42 @@ def test_a_missing_light_file_falls_back_to_the_full_video(client, tmp_path):
     assert client.get("/media/aaa?q=light").content == b"light"
     assert client.get("/media/aaa").content == b"v"
     assert client.get("/media/aaa?q=other").content == b"v"
+
+
+def test_light_versions_do_not_take_the_room_kept_for_uploads(tmp_path):
+    with make_client(tmp_path, disk_reserve_bytes=10**18) as c:
+        add_fake_video(c, tmp_path, "aaa")
+        services = c.app.state.services
+        services.videos.update("aaa", size=60 * 1000 * 1000, duration=60.0)
+        services.transcoder.ffmpeg = services.transcoder.ffprobe = "/bin/false"
+        services.transcoder.enqueue_light("aaa")
+        time.sleep(0.5)
+        # Not made, and not written off either: there may be room the next time.
+        assert c.get("/api/videos").json()["videos"][0]["light"] is None
+        assert not list((tmp_path / "videos").glob("*.light*"))
+
+
+@needs_ffmpeg
+def test_an_upload_does_not_wait_for_a_light_version(tmp_path, tmp_path_factory, small_clip):
+    with make_client(tmp_path) as c:
+        assert c.put("/api/settings", json=NEW_ENCODING).status_code == 200  # light: False
+        heavy = wait_done(c, upload(c, heavy_clip(tmp_path_factory.mktemp("heavy"))).json()["id"])
+        assert heavy["status"] == "ready", heavy["error"]
+
+        # The light version is being made by an ffmpeg that takes for ever.
+        transcoder = c.app.state.services.transcoder
+        real, transcoder.ffmpeg = transcoder.ffmpeg, fake_tool(tmp_path, "ffmpeg")
+        assert c.put("/api/settings", json={**NEW_ENCODING, "light": True}).status_code == 200
+        deadline = time.time() + 20
+        while transcoder._current_proc is None and time.time() < deadline:
+            time.sleep(0.05)
+        assert transcoder._current_proc is not None
+
+        transcoder.ffmpeg = real
+        started = time.time()
+        small = wait_done(c, upload(c, small_clip).json()["id"], timeout=20)
+        assert small["status"] == "ready", small["error"]
+        assert time.time() - started < 15
+        # And the light version that was stopped is made afterwards.
+        assert wait_light(c, heavy["id"])["light"] > 0
+        assert not list((tmp_path / "videos").glob("*.tmp.mp4"))

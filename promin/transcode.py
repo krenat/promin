@@ -62,6 +62,8 @@ class Transcoder:
         self._queue: Optional[asyncio.PriorityQueue[Tuple[int, int, str]]] = None
         self._order = itertools.count()  # keeps jobs of one kind in the order they came
         self._light_waiting: Set[str] = set()  # videos whose light version is in the queue
+        self._light_running = False  # the worker is on a light version right now,
+        self._light_stopped = False  # and it was stopped to let an upload through
         self._task: Optional[asyncio.Task[None]] = None
         self._thumb_task: Optional[asyncio.Task[None]] = None
         self._current_id: Optional[str] = None
@@ -145,6 +147,13 @@ class Transcoder:
     def enqueue(self, video_id: str) -> None:
         assert self._queue is not None
         self._queue.put_nowait((JOB_PROCESS, next(self._order), video_id))
+        # An upload does not wait for somebody's light version, which may take long: that
+        # one is stopped and made again later.
+        if self._light_running:
+            self._light_stopped = True
+            proc = self._current_proc
+            if proc and proc.returncode is None:
+                proc.kill()
 
     def enqueue_light(self, video_id: str) -> None:
         """Asks for the light version of a finished video, once nothing else is waiting."""
@@ -265,19 +274,30 @@ class Transcoder:
         if not needs_light(item):
             self.videos.update(video_id, light=0)
             return
+        # The room that uploads are promised is not spent on light versions: at worst one
+        # comes out nearly as large as the full video. Looked at again on the next start.
+        free = shutil.disk_usage(settings.videos_dir).free
+        if free < full.stat().st_size + settings.disk_reserve_bytes:
+            log.warning("No room for the light version of %s", video_id)
+            return
         tmp = settings.videos_dir / (video_id + ".light.tmp.mp4")
         final = settings.videos_dir / (video_id + LIGHT_SUFFIX)
         self._current_id = video_id
+        self._light_running, self._light_stopped = True, False
         try:
             encoding = self.encoding.get().for_light()
             plan = plan_encode(await self._probe(full), encoding)
             light = 0
-            if plan["mode"] == "transcode":
+            if plan["mode"] == "transcode" and not self._light_stopped:
                 args = build_ffmpeg_args(self.ffmpeg, full, tmp, plan, encoding, None)
                 code, err = await self._ffmpeg(args, video_id, plan["duration"])
                 if self.videos.get(video_id) is None:  # deleted meanwhile
                     remove_files(settings, video_id)
                     return
+            if self._light_stopped:  # an upload came: this one goes back to the queue
+                self.enqueue_light(video_id)
+                return
+            if plan["mode"] == "transcode":
                 if code != 0:
                     raise ProcessingError(err.strip() or "ffmpeg завершився з кодом %d" % code)
                 # One that came out nearly as heavy as the full video helps nobody.
@@ -297,6 +317,7 @@ class Transcoder:
             tmp.unlink(missing_ok=True)
             self._current_id = None
             self._current_proc = None
+            self._light_running = False
             self.progress.pop(video_id, None)
 
     async def _probe(self, src: Path) -> Dict[str, Any]:

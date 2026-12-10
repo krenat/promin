@@ -144,7 +144,11 @@ export function openPage(path) {
       this.status = status;
       this.responseText = data === undefined ? '' : JSON.stringify(data);
       this.response = response;
-      this.onload();
+      // The headers come first; a page that has heard enough stops the request there.
+      this.readyState = 2;
+      if (this.onreadystatechange) this.onreadystatechange();
+      this.readyState = 4;
+      if (!this.aborted) this.onload();
     },
     fail() { this.onerror(); },
   };
