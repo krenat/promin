@@ -36,7 +36,7 @@ Pages name their styles and scripts under a version (`/static/v-<version>/...`) 
 
 The scripts are plain JavaScript without a build step. The phone page's script is split into ES modules in `static/js/index/` (`main.js` starts it; the shared state is in `state.js`). `api.js` is the one way every page calls the server. `tv.js` stays one file without newer language features, because the projector's browser may be old; a test fails if one slips in.
 
-With Node.js installed, the tests also load every module script in it and run the projector page in a stand-in browser (`tests/tv_page.mjs`): time, the network and the `<video>` element are moved by hand, and `tests/tv_page.test.mjs` checks what the page does with the remote's commands, playback errors, a dropped connection, pairing and the projector check. Without Node.js those tests are skipped.
+With Node.js installed, the tests also load every module script in it and run the projector page in a stand-in browser (`tests/tv_page.mjs`): time, the network and the `<video>` element are moved by hand, and `tests/tv_page.test.mjs` checks what the page does with the remote's commands, the keys of the projector's own remote, playback errors, a dropped connection, pairing and the projector check. Without Node.js those tests are skipped.
 
 The tests follow the same subjects: `tests/test_<subject>.py`, with the shared fixtures in `conftest.py` and the shared steps in `helpers.py`.
 
@@ -128,6 +128,7 @@ The same page has a "check the projector" button that shows which of these setti
 3. Open `/` on the phone. The indicator in the header turns yellow when the projector is connected.
 4. Tap the cast button next to a video. A remote appears at the bottom: pause, seek by 10 seconds, a position slider, previous and next video, video volume, and a button that stops playback.
 
+- The projector's screen has a small player of its own, for when the phone is not at hand: back and forward by 10 seconds, pause, and the next video of the queue. With the projector's remote, OK pauses, the arrows show the buttons and move between them, and the media keys work directly; with a mouse, moving it shows the buttons and a click on the video pauses. Whether the remote's keys reach the page depends on the projector's browser.
 - A QR code is valid for 10 minutes and works once. Confirm only a code you scanned from your own projector: a pairing link sent by someone else would let their screen show your videos. A paired projector can only show videos: it cannot upload, delete, change settings or act as a remote; the list of paired projectors is on the `/users` page, and an administrator can disconnect any of them.
 - There is one projector: if `/tv` is opened on a second screen, playback moves there.
 - Any screen with `/tv` open is the projector, a laptop included. To send the wrong one away, tap the projector indicator in the header of the phone page and press the disconnect button: that screen stops showing until someone there chooses to show again. A paired projector stays paired; unpairing is done on the `/users` page.

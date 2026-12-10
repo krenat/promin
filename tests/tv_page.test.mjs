@@ -293,6 +293,34 @@ test('«next» on the projector asks the server, which may answer that the queue
   assert.equal(page.el('note').className, '');
 });
 
+test('a key held down pauses once and skips one video, but keeps rewinding', () => {
+  // An old browser does not mark the repeats of a held key; a newer one does.
+  [undefined, { repeat: true }].forEach((fields) => {
+    const page = connectedPage();
+    playing(page);
+    page.video.at(100);
+    page.hold(OK, 6, fields);
+    assert.equal(page.video.paused, true);
+    page.hold(176, 6, fields);
+    assert.deepEqual(page.socket.take('next'), [{ type: 'next' }]);
+    page.hold(412, 3, fields);
+    assert.equal(page.video.currentTime, 70);
+    page.key(179);  // let go and pressed again, a key works at once
+    assert.equal(page.video.paused, false);
+    page.key(179);
+    assert.equal(page.video.paused, true);
+  });
+});
+
+test('the bar names the video that «next» brought', () => {
+  const page = connectedPage();
+  playing(page);
+  [RIGHT, RIGHT, OK].forEach((key) => page.key(key));
+  page.socket.command('load', { video_id: 'bbb', name: 'Інший.mp4' });
+  assert.equal(page.el('bar').className, 'on');
+  assert.equal(page.el('bar-title').textContent, 'Інший.mp4');
+});
+
 test('the media keys of a remote and a mouse work the player too', () => {
   const page = connectedPage();
   playing(page);

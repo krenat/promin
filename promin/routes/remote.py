@@ -66,7 +66,10 @@ async def serve_tv(svc: Services, ws: WebSocket) -> None:
     try:
         while True:
             message = await ws.receive_json()
-            if isinstance(message, dict):
+            # A screen that has been replaced may still be talking while its connection
+            # closes: it is not the projector any more, and neither its state nor its
+            # «next» is the projector's.
+            if isinstance(message, dict) and hub.tv is ws:
                 await tv_message(svc, message)
     except WebSocketDisconnect:
         pass

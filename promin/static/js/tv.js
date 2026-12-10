@@ -14,6 +14,8 @@
   var PLAY_BUTTON = 1;
   var barFocus = -1;        // which of them the projector's remote is on; -1 while nobody uses them
   var okKeyAt = 0;          // when the OK key was last handled here
+  var downKey = 0;          // the key that went down last and has not come up, and when
+  var downAt = 0;
   var noteTimer = null;
   var waitingText = document.getElementById('waiting-text');
   var pairQr = document.getElementById('pair-qr');
@@ -254,6 +256,17 @@
     412: 'back', 227: 'back', 417: 'forward', 228: 'forward', 176: 'next', 10233: 'next'
   };
 
+  // Whether this keydown is the repeat of a key that is being held. A browser too old to
+  // say so itself is judged by the clock: repeats follow one another without a keyup.
+  function heldKey(event) {
+    var now = Date.now();
+    var held = event.repeat === true ||
+               (event.repeat === undefined && downKey === event.keyCode && now - downAt < 700);
+    downKey = event.keyCode;
+    downAt = now;
+    return held;
+  }
+
   function keyDown(event) {
     var key = KEYS[event.keyCode];
     // If fullscreen was left (with the Back button, for example), OK brings it back.
@@ -261,6 +274,10 @@
     if (!key || !watching()) return;
     // The key is ours: the browser must neither scroll nor press the button a second time.
     if (event.preventDefault) event.preventDefault();
+    // A key held down repeats itself. That is welcome for the arrows and for rewinding,
+    // but must not flip the pause back and forth or skip half of the queue.
+    var held = heldKey(event);
+    if (held && (key === 'ok' || key === 'toggle' || key === 'next')) return;
     if (key === 'ok') {
       // With the buttons hidden OK is pause, the thing wanted most often.
       okKeyAt = Date.now();
@@ -288,6 +305,7 @@
   // Some browsers press the focused button when the key is let go, others send a click
   // for OK whatever the page did with the key: neither may act a second time.
   function keyUp(event) {
+    if (event.keyCode === downKey) downKey = 0;
     if (KEYS[event.keyCode] === 'ok' && watching() && event.preventDefault) event.preventDefault();
   }
 
@@ -306,6 +324,7 @@
     if (action === 'load') {
       forgetErrors();
       current = { id: command.video_id, name: command.name };
+      barTitle.textContent = current.name;  // the bar may be showing, after «next» pressed here
       video.src = '/media/' + command.video_id;
       if (started) {
         showScreen('playing');

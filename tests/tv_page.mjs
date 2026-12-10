@@ -170,12 +170,26 @@ export function openPage(path) {
     clearTimeout: clear,
     setInterval: (fn, every) => timer(fn, every, every),
   };
-  // A key of the projector's remote, by its code. Returns the event, to see whether the
-  // page took the key for itself.
-  page.key = (keyCode, type) => {
-    const event = { keyCode, prevented: false, preventDefault() { this.prevented = true; } };
-    (documentListeners[type || 'keydown'] || []).forEach((fn) => fn(event));
+  function keyEvent(type, keyCode, fields) {
+    const event = Object.assign({ keyCode, prevented: false, preventDefault() { this.prevented = true; } }, fields);
+    (documentListeners[type] || []).forEach((fn) => fn(event));
     return event;
+  }
+  // A key of the projector's remote, by its code, pressed and let go. Returns the keydown
+  // event, to see whether the page took the key for itself.
+  page.key = (keyCode) => {
+    const event = keyEvent('keydown', keyCode);
+    keyEvent('keyup', keyCode);
+    return event;
+  };
+  // The same key held down: it goes down `times` times before it comes up. `fields` are
+  // what the browser adds to the event; one that knows of repeats marks them itself.
+  page.hold = (keyCode, times, fields) => {
+    for (let i = 0; i < times; i++) {
+      keyEvent('keydown', keyCode, fields && i ? fields : undefined);
+      page.advance(i ? 50 : 500);
+    }
+    keyEvent('keyup', keyCode);
   };
   page.mouseMoved = () => (documentListeners.mousemove || []).forEach((fn) => fn({}));
   sandbox.window = sandbox;
