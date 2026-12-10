@@ -83,7 +83,8 @@ async def serve_tv(svc: Services, ws: WebSocket) -> None:
 
 
 async def tv_message(svc: Services, message: Dict[str, Any]) -> None:
-    """One message from the projector page: its state, the end of a video, a check report."""
+    """One message from the projector page: its state, the end of a video, a press on its
+    own «next» button, a check report."""
     hub = svc.hub
     kind = message.get("type")
     if kind == "state":
@@ -95,6 +96,11 @@ async def tv_message(svc: Services, message: Dict[str, Any]) -> None:
         playing = hub.state.get("video_id") if hub.state else None
         if playing and message.get("video_id") == playing:
             await svc.playback.play_next()
+    elif kind == "next":
+        # The «next» button of the player on the projector's own screen. The projector
+        # chooses nothing: it gets what the phones have put in the queue.
+        if hub.tv is not None and not await svc.playback.play_next():
+            await hub.send(hub.tv, {"type": "notice", "text": "Черга порожня"})
     elif kind == "test":
         svc.tvtest.report(message)
 

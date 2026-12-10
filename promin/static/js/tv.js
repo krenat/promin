@@ -4,6 +4,17 @@
   var bar = document.getElementById('bar');
   var barTitle = document.getElementById('bar-title');
   var barFill = document.getElementById('bar-fill');
+  var barTime = document.getElementById('bar-time');
+  var playBtn = document.getElementById('bar-play');
+  // The player's own buttons, left to right, for the projector's remote or a mouse.
+  var barButtons = [
+    document.getElementById('bar-back'), playBtn,
+    document.getElementById('bar-forward'), document.getElementById('bar-next')
+  ];
+  var PLAY_BUTTON = 1;
+  var barFocus = -1;        // which of them the projector's remote is on; -1 while nobody uses them
+  var okKeyAt = 0;          // when the OK key was last handled here
+  var noteTimer = null;
   var waitingText = document.getElementById('waiting-text');
   var pairQr = document.getElementById('pair-qr');
   var pairText = document.getElementById('pair-text');
@@ -56,7 +67,7 @@
       node.className = 'screen' + (screens[i] === name ? ' on' : '');
     }
     video.className = name === 'playing' ? 'on' : '';
-    if (name !== 'playing') bar.className = '';
+    if (name !== 'playing') hideBar();
   }
 
   function sendState() {
@@ -80,13 +91,42 @@
     updateBar();
     bar.className = 'on';
     clearTimeout(barTimer);
-    barTimer = setTimeout(function () { bar.className = ''; }, 3000);
+    // It stays longer while someone is choosing a button with the projector's remote.
+    barTimer = setTimeout(hideBar, barFocus >= 0 ? 6000 : 3000);
+  }
+
+  function hideBar() {
+    clearTimeout(barTimer);
+    bar.className = '';
+    if (barFocus >= 0) barButtons[barFocus].blur();
+    barFocus = -1;
+  }
+
+  // 754 seconds is 12:34, and 3723 is 1:02:03.
+  function clock(seconds) {
+    var total = Math.floor(seconds > 0 ? seconds : 0);
+    var hours = Math.floor(total / 3600);
+    var minutes = Math.floor(total % 3600 / 60);
+    var rest = total % 60;
+    return (hours ? hours + ':' + (minutes < 10 ? '0' : '') : '') + minutes + ':' + (rest < 10 ? '0' : '') + rest;
   }
 
   function updateBar() {
     var duration = video.duration;
-    var share = duration && isFinite(duration) ? video.currentTime / duration : 0;
+    var known = duration && isFinite(duration);
+    var share = known ? video.currentTime / duration : 0;
     barFill.style.width = Math.max(0, Math.min(share, 1)) * 100 + '%';
+    barTime.textContent = known ? clock(video.currentTime) + ' / ' + clock(duration) : '';
+    playBtn.className = video.paused ? 'paused' : '';
+  }
+
+  // A few words over the video for a few seconds.
+  function showNote(text) {
+    if (test) return;  // the projector check writes there
+    note.textContent = text;
+    note.className = 'on';
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(function () { if (!test) note.className = ''; }, 3000);
   }
 
   function play() {
@@ -166,6 +206,98 @@
     video.currentTime = Math.max(0, Math.min(position, duration - 0.5));
   }
 
+  function seekBy(seconds) {
+    errorCount = 0;
+    seekTo(video.currentTime + seconds);
+  }
+
+  // ------------------------------------------- the player's own buttons
+  //
+  // The phone is the main remote, but the video can also be paused, rewound and changed
+  // for the next one right here: with the projector's remote (arrows and OK), its media
+  // keys, or a mouse. What changes reaches the phones with the usual state reports.
+
+  function watching() {
+    return !!current && video.className === 'on';
+  }
+
+  function togglePause() {
+    if (video.paused) play(); else video.pause();
+  }
+
+  // The next video of the queue: the server knows which, and says if there is none.
+  function askNext() {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'next' }));
+    else showNote('Немає зв’язку із сервером');
+  }
+
+  var barActions = [
+    function () { seekBy(-10); }, togglePause, function () { seekBy(10); }, askNext
+  ];
+
+  // Shows the buttons with the remote on one of them.
+  function focusBar(index) {
+    barFocus = Math.max(0, Math.min(index, barButtons.length - 1));
+    showBar();
+    barButtons[barFocus].focus();
+  }
+
+  function press(index) {
+    focusBar(index);
+    barActions[index]();
+  }
+
+  // Key codes of a keyboard and of the remotes of projectors and televisions.
+  var KEYS = {
+    13: 'ok', 32: 'ok', 37: 'left', 38: 'up', 39: 'right', 40: 'down',
+    179: 'toggle', 10252: 'toggle', 415: 'play', 19: 'pause',
+    412: 'back', 227: 'back', 417: 'forward', 228: 'forward', 176: 'next', 10233: 'next'
+  };
+
+  function keyDown(event) {
+    var key = KEYS[event.keyCode];
+    // If fullscreen was left (with the Back button, for example), OK brings it back.
+    if (started && key === 'ok') enterFullscreen();
+    if (!key || !watching()) return;
+    // The key is ours: the browser must neither scroll nor press the button a second time.
+    if (event.preventDefault) event.preventDefault();
+    if (key === 'ok') {
+      // With the buttons hidden OK is pause, the thing wanted most often.
+      okKeyAt = Date.now();
+      press(barFocus >= 0 ? barFocus : PLAY_BUTTON);
+    } else if (key === 'left' || key === 'right') {
+      // The first press only shows the buttons, already on «back» or «forward».
+      var step = key === 'left' ? -1 : 1;
+      focusBar(barFocus >= 0 ? barFocus + step : PLAY_BUTTON + step);
+    } else if (key === 'up' || key === 'down') {
+      focusBar(barFocus >= 0 ? barFocus : PLAY_BUTTON);
+    } else if (key === 'toggle') {
+      press(PLAY_BUTTON);
+    } else if (key === 'play' || key === 'pause') {
+      focusBar(PLAY_BUTTON);
+      if (key === 'play') play(); else video.pause();
+    } else if (key === 'back') {
+      press(0);
+    } else if (key === 'forward') {
+      press(2);
+    } else if (key === 'next') {
+      press(3);
+    }
+  }
+
+  // Some browsers press the focused button when the key is let go, others send a click
+  // for OK whatever the page did with the key: neither may act a second time.
+  function keyUp(event) {
+    if (KEYS[event.keyCode] === 'ok' && watching() && event.preventDefault) event.preventDefault();
+  }
+
+  function clicked(index) {
+    return function () {
+      if (!watching() || Date.now() - okKeyAt < 500) return;
+      press(index);
+    };
+  }
+
   function handle(command) {
     var action = command.action;
     if (action === 'test') { startTest(command); return; }
@@ -189,8 +321,7 @@
       errorCount = 0;
       seekTo(command.value);
     } else if (action === 'seek_by') {
-      errorCount = 0;
-      seekTo(video.currentTime + command.value);
+      seekBy(command.value);
     } else if (action === 'volume') {
       video.volume = Math.max(0, Math.min(command.value, 1));
     } else if (action === 'stop') {
@@ -213,6 +344,7 @@
       var message;
       try { message = JSON.parse(event.data); } catch (e) { return; }
       if (message && message.type === 'command') handle(message);
+      else if (message && message.type === 'notice' && typeof message.text === 'string') showNote(message.text);
     };
     socket.onclose = function (event) {
       if (ws !== socket) return;
@@ -532,9 +664,9 @@
     }, 2000);
   }
 
-  video.addEventListener('play', sendState);
+  video.addEventListener('play', function () { updateBar(); sendState(); });
   video.addEventListener('pause', function () { showBar(); sendState(); });
-  video.addEventListener('seeking', showBar);
+  video.addEventListener('seeking', function () { showBar(); });
   video.addEventListener('seeked', sendState);
   video.addEventListener('volumechange', sendState);
   video.addEventListener('loadedmetadata', function () {
@@ -571,15 +703,21 @@
   // If fullscreen was left (with the Back button, for example),
   // any press or the OK key on the remote brings it back.
   document.addEventListener('click', function () { if (started) enterFullscreen(); });
-  document.addEventListener('keydown', function (event) {
-    if (started && (event.keyCode === 13 || event.keyCode === 32)) enterFullscreen();
-  });
+  document.addEventListener('keydown', keyDown);
+  document.addEventListener('keyup', keyUp);
 
-  // The cursor stays hidden until the mouse moves.
+  // A press on the video itself is pause, as OK is.
+  video.addEventListener('click', clicked(PLAY_BUTTON));
+  for (var b = 0; b < barButtons.length; b++) {
+    barButtons[b].addEventListener('click', clicked(b));
+  }
+
+  // The cursor stays hidden until the mouse moves; a moving mouse also shows the buttons.
   document.addEventListener('mousemove', function () {
     document.body.className = 'pointer';
     clearTimeout(pointerTimer);
     pointerTimer = setTimeout(function () { document.body.className = ''; }, 3000);
+    if (watching()) showBar();
   });
 
   setInterval(sendState, 1000);

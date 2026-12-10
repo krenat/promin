@@ -41,8 +41,26 @@
 <div id="note"></div>
 
 <div id="bar">
-  <div id="bar-title"></div>
+  <div id="bar-head">
+    <div id="bar-title"></div>
+    <div id="bar-time"></div>
+  </div>
   <div id="bar-track"><div id="bar-fill"></div></div>
+  <div id="bar-buttons">
+    <button id="bar-back" type="button" aria-label="Назад на 10 секунд">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 6v12l-8-6zM21 6v12l-8-6z"/></svg>
+    </button>
+    <button id="bar-play" type="button" aria-label="Пауза або продовжити">
+      <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>
+      <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>
+    </button>
+    <button id="bar-forward" type="button" aria-label="Вперед на 10 секунд">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 6v12l8-6zM3 6v12l8-6z"/></svg>
+    </button>
+    <button id="bar-next" type="button" aria-label="Наступне відео">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v16l11-8zM17 4h3v16h-3z"/></svg>
+    </button>
+  </div>
 </div>
 
 <script src="/static/{{v}}/js/tv.js"></script>

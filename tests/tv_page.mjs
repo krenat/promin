@@ -62,7 +62,10 @@ export function openPage(path) {
   };
 
   ids.forEach((id) => { page.elements[id] = id === 'video' ? videoElement(id) : element(id); });
-  Object.values(page.elements).forEach((node) => { node.focus = () => { page.focused = node.id; }; });
+  Object.values(page.elements).forEach((node) => {
+    node.focus = () => { page.focused = node.id; };
+    node.blur = () => { if (page.focused === node.id) page.focused = null; };
+  });
   page.video = page.elements.video;
   page.el = (id) => page.elements[id];
   page.click = (id) => page.el(id).emit('click');
@@ -167,6 +170,14 @@ export function openPage(path) {
     clearTimeout: clear,
     setInterval: (fn, every) => timer(fn, every, every),
   };
+  // A key of the projector's remote, by its code. Returns the event, to see whether the
+  // page took the key for itself.
+  page.key = (keyCode, type) => {
+    const event = { keyCode, prevented: false, preventDefault() { this.prevented = true; } };
+    (documentListeners[type || 'keydown'] || []).forEach((fn) => fn(event));
+    return event;
+  };
+  page.mouseMoved = () => (documentListeners.mousemove || []).forEach((fn) => fn({}));
   sandbox.window = sandbox;
   vm.runInNewContext(script, sandbox, { filename: 'tv.js' });
   return page;
