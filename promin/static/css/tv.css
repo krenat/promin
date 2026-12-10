@@ -98,3 +98,36 @@ video.on { display: block; }
   border-radius: 12px;
 }
 #note.on { display: block; }
+/* The video waits for data: a spinner in the middle, with a few words when there is a reason. */
+#status {
+  position: absolute;
+  left: 0; right: 0; top: 50%;
+  margin-top: -48px;
+  text-align: center;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+/* Shown after a moment, so that a wait too short to notice does not flash. */
+#status.on { opacity: 1; visibility: visible; transition: opacity 200ms 600ms, visibility 0s 600ms; }
+#status-spin {
+  width: 72px; height: 72px;
+  margin: 0 auto;
+  box-sizing: border-box;
+  border: 6px solid rgba(242, 240, 234, 0.25);
+  border-top-color: #FFC53D;
+  border-radius: 50%;
+  -webkit-animation: spin 1s linear infinite;
+  animation: spin 1s linear infinite;
+}
+#status-text {
+  display: inline-block;
+  margin: 24px 0 0;
+  padding: 8px 20px;
+  font-weight: 600;
+  background: rgba(0, 0, 0, 0.75);
+  border-radius: 12px;
+}
+#status-text:empty { display: none; }
+@-webkit-keyframes spin { to { -webkit-transform: rotate(360deg); } }
+@keyframes spin { to { transform: rotate(360deg); } }

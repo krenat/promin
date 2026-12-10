@@ -19,7 +19,7 @@ from helpers import (
     tv_state,
     video_ids,
 )
-from promin.db import DB_NAME, SCHEMA, Database
+from promin.db import DB_NAME, SCHEMA, SCHEMA_VERSION, Database
 from promin.locks import Unlocks
 
 PIN = "2468"
@@ -284,6 +284,7 @@ def test_the_projector_shows_what_a_phone_with_the_folder_open_sends(client, vie
         load(remote, "adult")
         assert tv.receive_json() == {
             "type": "command", "action": "load", "video_id": "adult", "name": "adult.mp4",
+            "light": False,
         }
         # The projector's screen gets this one video, and nobody else gets it through that.
         assert projector.get("/media/adult").status_code == 200
@@ -391,6 +392,7 @@ def test_a_database_of_the_version_before_locks_is_brought_up_to_date(tmp_path):
         assert c.put("/api/folders/f1/password", json={"password": PIN}).status_code == 204
     db = Database(tmp_path / DB_NAME)
     db.open()
-    assert db.one("PRAGMA user_version")[0] == 2
+    assert db.one("PRAGMA user_version")[0] == SCHEMA_VERSION
+    assert db.all("SELECT light FROM videos") == []  # the column of the version after is there too
     assert db.one("SELECT hash FROM folders")["hash"]
     db.close()

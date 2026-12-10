@@ -20,6 +20,7 @@ The interface is in Ukrainian.
 - playback on the projector controlled from the phone over WebSocket;
 - folders, one level deep, and a password on a folder to keep some videos away from children;
 - a shared watch queue: the projector plays the next video by itself;
+- playback that copes with a slow or dropping network: a reserve before it resumes, a lighter version of the video, and no film lost to an outage;
 - users with roles, and projectors paired with a QR code or a short one-time link instead of a password.
 
 ## Stack
@@ -36,7 +37,7 @@ Pages name their styles and scripts under a version (`/static/v-<version>/...`) 
 
 The scripts are plain JavaScript without a build step. The phone page's script is split into ES modules in `static/js/index/` (`main.js` starts it; the shared state is in `state.js`). `api.js` is the one way every page calls the server. `tv.js` stays one file without newer language features, because the projector's browser may be old; a test fails if one slips in.
 
-With Node.js installed, the tests also load every module script in it and run the projector page in a stand-in browser (`tests/tv_page.mjs`): time, the network and the `<video>` element are moved by hand, and `tests/tv_page.test.mjs` checks what the page does with the remote's commands, the keys of the projector's own remote, playback errors, a dropped connection, pairing and the projector check. Without Node.js those tests are skipped.
+With Node.js installed, the tests also load every module script in it and run the projector page in a stand-in browser (`tests/tv_page.mjs`): time, the network and the `<video>` element are moved by hand, and `tests/tv_page.test.mjs` checks what the page does with the remote's commands, the keys of the projector's own remote, playback errors, a slow network, a dropped connection, pairing and the projector check. Without Node.js those tests are skipped.
 
 The tests follow the same subjects: `tests/test_<subject>.py`, with the shared fixtures in `conftest.py` and the shared steps in `helpers.py`.
 
@@ -105,7 +106,7 @@ A folder can be locked with a password, for videos that children should not star
 
 ## Encoding settings
 
-Any user chooses how new videos are encoded on the `/settings` page: the largest resolution (720p to 4K), the largest frame rate, the video bitrate ceiling, quality (CRF), the audio bitrate and the x264 preset.
+Any user chooses how new videos are encoded on the `/settings` page: the largest resolution (720p to 4K), the largest frame rate, the video bitrate ceiling, quality (CRF), the audio bitrate, the x264 preset, and whether a light version is made as well (see "On a slow network").
 
 - The settings apply to videos that start processing after they are saved. Videos that are already processed are not touched.
 - A video is never enlarged: a smaller resolution, frame rate or bitrate than the limits stays as it is.
@@ -118,7 +119,7 @@ The same page has a "check the projector" button that shows which of these setti
 
 - The server generates an 8-second H.264 clip for every resolution and frame rate (once, into `tvtest/` in the data directory), encoded at the bitrate the page suggests for that resolution.
 - The projector measures its download speed, then downloads each clip whole and plays it muted for 6 seconds. A clip counts as smooth when playback kept up with the clock and at most 5% of the frames were dropped. A harder clip is tried only after the easier one played smoothly.
-- The page shows the verdict for every clip, the measured speed, and the browser the projector reported, and warns when the chosen settings go past what the check found. Half of the measured speed is treated as the safe bitrate ceiling.
+- The page shows the verdict for every clip, the measured speed, and the browser the projector reported, and warns when the chosen settings go past what the check found. Half of the measured speed is treated as the safe bitrate ceiling. A button puts the values the check found into the form; they apply once saved.
 - Some TV browsers do not count dropped frames; then only the clock is judged and the page says so. The check says what the browser can decode, not the native resolution of the picture.
 
 ## Projector and remote
@@ -152,9 +153,21 @@ Typing `http://<address>:<port>/tv` with a TV remote is slow, and scanning a QR 
 
 - The queue button on a video card adds it to the end of the queue. The same video can be queued more than once.
 - The queue appears above the list: move entries up and down, remove them, clear the whole queue, or press play to start it on the projector.
-- When a video ends, the projector starts the next one from the queue by itself. After a playback error (a network drop, usually) it first retries the same video from where it stopped, and moves on only after three failures in a row. With an empty queue it stops, as before.
+- When a video ends, the projector starts the next one from the queue by itself. With an empty queue it stops, as before. A video that fails is not skipped lightly: see "On a slow network".
 - The next button on the remote takes the queue first and falls back to the next video in the library.
 - There is one queue for the projector, shared by everyone. It survives a server restart, and deleted videos drop out of it.
+
+### On a slow network
+
+The video is one file that the projector's browser downloads as it plays. What the page does when the network cannot keep up:
+
+- **A reserve before resuming.** When playback runs out of data, the page holds it until 10 seconds are downloaded ahead, instead of letting the browser play a second and stop again. Every further stall within five minutes asks for 10 seconds more, up to 30. A spinner shows on the screen meanwhile, with how much of the reserve is there, and the remote says "buffering". Pressing play, or seeking, ends the wait at once. A browser that does not say what it has downloaded is left to decide by itself.
+- **A light version.** Next to each finished video the server makes a second one, at most 720p, 30 frames per second and 2500 kbit/s, when the full video is at least one and a half times heavier than that. It is made in the background after the full one is ready, uploads first; videos processed before get theirs the same way. On the second stall within five minutes the projector switches to the light version at the same place, says so, and starts the following videos with it for half an hour before giving the full version another chance. The switch on the `/settings` page turns making them off; the ones already made stay in use.
+- **An outage does not cost the film.** A video that stops with an error is reloaded from where it was. Before each reload the page asks the server for the first byte of the video: while the server does not answer, it waits and asks again, every time later, up to once in 30 seconds, for as long as it takes, and at once when its connection to the server is back. Only failures with the server in reach that are not a broken download are counted; after three in a row the video counts as over and the queue moves on. A video the server no longer has counts as over at once.
+- **A connection that hangs.** With no error but 20 seconds without a second played or downloaded, the video is reloaded the same way.
+- A video that failed while paused is reloaded and stays paused.
+
+What this does not do: the quality does not change smoothly as on a streaming site, and it does not go back to the full version in the middle of a video. A network slower than the light version still stops, with longer and rarer pauses.
 
 ## Users and roles
 
@@ -172,7 +185,7 @@ Typing `http://<address>:<port>/tv` with a TV remote is slow, and scanning a QR 
 - If the video already fits but the audio does not (not AAC, or more than two channels, such as AC3 5.1), the picture is copied unchanged and only the audio is re-encoded to stereo AAC. This is many times faster and loses no picture quality.
 - Everything else is transcoded to H.264 High within those limits, with a bitrate cap, a keyframe every 2 seconds and AAC audio; HDR is converted to SDR.
 - The original's metadata (including location) does not reach the finished file.
-- The original is deleted after successful processing.
+- The original is deleted after successful processing. The light version is therefore made from the finished file.
 - Each finished video shows its quality: a badge on the thumbnail (SD, 720p, 1080p, 1440p or 4K, with the frame rate from 48 frames per second up, such as 1080p60), the bitrate on the card, and the full details (frame size, frame rate, bitrate, codecs, audio channels) above the player. Videos processed before this was added get it on the next start of the service.
 
 ## License

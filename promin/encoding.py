@@ -17,6 +17,18 @@ X264_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium"
 # clips of the projector check are encoded at it.
 SUGGESTED_KBPS = {720: 4000, 1080: 8000, 1440: 16000, 2160: 30000}
 
+# The light version of a video, which the projector switches to when the network is too
+# slow for the full one.
+LIGHT_HEIGHT = 720
+LIGHT_FPS = 30
+LIGHT_KBPS = 2500
+LIGHT_AUDIO_KBPS = 96
+LIGHT_CRF_STEP = 2  # this much coarser than the full version
+# A video gets one only if it takes this many times more bits than the light version would,
+LIGHT_WORTH = 1.5
+# and the result is kept only if it came out below this share of the full file.
+LIGHT_MAX_SHARE = 0.8
+
 
 @dataclass(frozen=True)
 class Encoding:
@@ -28,6 +40,7 @@ class Encoding:
     crf: int = 21
     audio_bitrate_kbps: int = 160
     x264_preset: str = "veryfast"
+    light: bool = True  # also make a light version, for a slow network
 
     @property
     def max_width(self) -> int:
@@ -47,7 +60,21 @@ class Encoding:
             return "Невідомий бітрейт звуку"
         if self.x264_preset not in X264_PRESETS:
             return "Невідомий пресет"
+        if self.light not in (True, False):
+            return "Легка версія або ввімкнена, або ні"
         return None
+
+    def for_light(self) -> Encoding:
+        """How the light version is encoded: small and cheap, at the chosen speed."""
+        return Encoding(
+            max_height=LIGHT_HEIGHT,
+            max_fps=LIGHT_FPS,
+            max_bitrate_kbps=LIGHT_KBPS,
+            crf=min(self.crf + LIGHT_CRF_STEP, CRF_RANGE[1]),
+            audio_bitrate_kbps=LIGHT_AUDIO_KBPS,
+            x264_preset=self.x264_preset,
+            light=False,
+        )
 
 
 class EncodingStore:

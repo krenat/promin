@@ -27,6 +27,8 @@
   var linkSpent = false;    // this screen was opened by a short link that no longer works
   var WAITING_HINT = 'Оберіть відео на телефоні';
   var note = document.getElementById('note');
+  var status = document.getElementById('status');
+  var statusText = document.getElementById('status-text');
 
   var ws = null;
   var started = false;      // whether there was a press that allows sound
@@ -36,14 +38,56 @@
   var barTimer = null;
   var pointerTimer = null;
 
-  // A playback error (the network dropped, usually) is retried from the same place a few
-  // times before the video is given up on.
+  // A video that stopped is reloaded and continued from the same place. While the server
+  // does not answer this goes on for as long as it takes: a film is not thrown away because
+  // the network was gone for a minute. Only failures that are the video's own (the server
+  // is there, and still it does not play) are counted, and after a few the video is given
+  // up on.
   var MAX_ERRORS = 3;
-  var errorCount = 0;
+  var RETRY_STEP = 2000;    // every reload in a row waits this much longer,
+  var RETRY_LIMIT = 30000;  // up to this
+  var ASK_TIMEOUT = 10000;  // a server silent for this long is away
+  var errorCount = 0;       // the video's own failures in a row
+  var tries = 0;            // reloads in a row, whatever the cause
   var errorTimer = null;
+  var asking = null;        // the request that asks the server whether it has the video
+  var pending = null;       // the reload that is waiting: {item, position, soft, quiet}
+  var away = false;         // the server did not answer the last time it was asked
+  var broken = false;       // a reload was given up when this screen stopped being the projector
   var lastPosition = 0;     // where playback last was
   var errorPosition = 0;    // where it was when the last error happened
   var resumeAt = 0;         // where to continue once the reloaded video is ready
+  var AWAY_TEXT = 'Немає зв’язку із сервером, пробую ще раз…';
+
+  // On a slow network the browser starts playing again as soon as it has a second of
+  // video, and stops a second later. So when playback runs dry the page holds it until
+  // some seconds are downloaded ahead: the stops are longer, and far fewer.
+  var HOLD_SECONDS = 10;    // the reserve after the first stall; every next one asks for more,
+  var HOLD_LIMIT = 30;      // up to this
+  var HOLD_IDLE = 5000;     // nothing more arrives for this long: play what there is
+  var buffering = false;    // playback waits for data; the screen and the remotes say so
+  var holding = false;      // the page itself holds playback until the reserve is there
+  var holdGoal = 0;
+  var holdEnd = 0;          // how far the download had got, and when it last grew
+  var holdGrew = 0;
+  var movedAt = 0;          // when the position was last moved by hand, or the video loaded
+
+  // Stalls close to one another mean the network is slower than the video. Then the light
+  // version is shown, if the server has one, and the next videos start with it for a while.
+  var STALL_MEMORY = 5 * 60 * 1000;
+  var LIGHT_STALLS = 2;
+  var LIGHT_MEMORY = 30 * 60 * 1000;
+  var LIGHT_KEY = 'promin-light-until';
+  var stalls = 0;
+  var stallAt = 0;
+  var light = false;        // the light version is the one showing
+  var lightUntil = 0;       // until when new videos start with the light version
+
+  // No error and no movement: a connection that hangs says nothing. After this long
+  // without a second played or downloaded the video is reloaded.
+  var STUCK_SECONDS = 20;
+  var aliveMark = '';
+  var aliveAt = 0;
 
   // The browser allows fullscreen only in response to a press, so we enter it
   // from the start button and from any later press.
@@ -69,7 +113,14 @@
       node.className = 'screen' + (screens[i] === name ? ' on' : '');
     }
     video.className = name === 'playing' ? 'on' : '';
+    status.className = buffering && name === 'playing' ? 'on' : '';
     if (name !== 'playing') hideBar();
+  }
+
+  // Paused by a person. While the page holds playback for the reserve the element is
+  // paused too, but nobody asked for a pause.
+  function paused() {
+    return video.paused && !holding;
   }
 
   function sendState() {
@@ -81,9 +132,11 @@
       name: current ? current.name : null,
       position: video.currentTime || 0,
       duration: duration && isFinite(duration) ? duration : 0,
-      paused: video.paused,
+      paused: paused(),
       volume: video.volume,
-      started: started
+      started: started,
+      buffering: buffering,
+      light: light && !!current
     }));
   }
 
@@ -119,7 +172,7 @@
     var share = known ? video.currentTime / duration : 0;
     barFill.style.width = Math.max(0, Math.min(share, 1)) * 100 + '%';
     barTime.textContent = known ? clock(video.currentTime) + ' / ' + clock(duration) : '';
-    playBtn.className = video.paused ? 'paused' : '';
+    playBtn.className = paused() ? 'paused' : '';
   }
 
   // A few words over the video for a few seconds.
@@ -132,6 +185,7 @@
   }
 
   function play() {
+    holding = false;  // a person who presses play is not made to wait for the reserve
     var result = video.play();
     if (result && result['catch']) {
       result['catch'](function (error) {
@@ -140,6 +194,7 @@
         // The browser refused to play with sound: one more press is needed.
         if (video.paused && current) {
           started = false;
+          setBuffering(false);
           showScreen('start');
           document.getElementById('start-btn').focus();
           sendState();
@@ -148,21 +203,172 @@
     }
   }
 
+  function pause() {
+    if (!holding) { video.pause(); return; }
+    // The element is paused already, so the browser will not say that it paused.
+    holding = false;
+    setBuffering(false);
+    showBar();
+    sendState();
+  }
+
+  // The address of the video that is showing, in the version that is showing.
+  function mediaUrl() {
+    return '/media/' + current.id + (light ? '?q=light' : '');
+  }
+
+  // ------------------------------------------------------- waiting for data
+
+  // Whether playback waits for data, with a few words about why. The remotes hear of it.
+  function setBuffering(on, text) {
+    var changed = buffering !== on;
+    buffering = on;
+    statusText.textContent = on && text ? text : '';
+    status.className = on && video.className === 'on' ? 'on' : '';
+    if (changed) sendState();
+  }
+
+  // How far the download has got from where playback is, as a position in the video;
+  // -1 when the browser does not say.
+  function bufferedEnd() {
+    try {
+      var ranges = video.buffered;
+      var at = video.currentTime;
+      if (!ranges || typeof ranges.length !== 'number') return -1;
+      for (var i = 0; i < ranges.length; i++) {
+        if (ranges.start(i) <= at + 0.5 && ranges.end(i) >= at) return ranges.end(i);
+      }
+      return at;
+    } catch (e) {
+      return -1;
+    }
+  }
+
+  // The browser has nothing to show next.
+  function waiting() {
+    if (!current || pending) return;
+    // Right after a seek or a load that is expected, and says nothing about the network.
+    var expected = video.seeking || resumeAt > 0 || !(video.currentTime > 0) ||
+                   Date.now() - movedAt < 5000;
+    if (expected || video.paused) { setBuffering(true); return; }
+    var now = Date.now();
+    if (now - stallAt > STALL_MEMORY) stalls = 0;
+    stalls++;
+    stallAt = now;
+    if (stalls >= LIGHT_STALLS && current.light && !light) { useLight(); return; }
+    hold();
+  }
+
+  function hold() {
+    var end = bufferedEnd();
+    setBuffering(true);
+    if (end < 0) return;  // this browser does not say what it has: it decides by itself
+    holding = true;
+    holdGoal = Math.min(HOLD_SECONDS * Math.max(stalls, 1), HOLD_LIMIT);
+    holdEnd = end;
+    holdGrew = Date.now();
+    video.pause();
+  }
+
+  function checkHold() {
+    if (!holding) return;
+    var end = bufferedEnd();
+    var now = Date.now();
+    var ahead = end - video.currentTime;
+    if (end > holdEnd + 0.1) { holdEnd = end; holdGrew = now; }
+    var duration = video.duration;
+    var whole = duration && isFinite(duration) && end >= duration - 0.5;
+    // The reserve is there; or the rest of the video is; or the browser keeps no more
+    // than it has (nothing arrives, yet there is something to play).
+    if (ahead >= holdGoal || whole || (ahead >= 2 && now - holdGrew >= HOLD_IDLE)) {
+      play();
+      return;
+    }
+    var share = Math.max(0, Math.min(Math.floor(ahead / holdGoal * 100), 99));
+    statusText.textContent = 'Повільний інтернет, завантажую наперед… ' + share + '%';
+  }
+
+  // Playback goes on: the wait is over.
+  function flowing() {
+    if (holding || pending) return;
+    setBuffering(false);
+  }
+
+  function remember(until) {
+    lightUntil = until;
+    try { window.localStorage.setItem(LIGHT_KEY, String(until)); } catch (e) {}
+  }
+
+  function useLight() {
+    light = true;
+    stalls = 0;
+    remember(Date.now() + LIGHT_MEMORY);
+    showNote('Повільний інтернет: показую легшу версію');
+    reload(current, lastPosition, false);
+  }
+
+  // Loads the video again, to continue from this position; `quiet` leaves it paused,
+  // as the person left it.
+  function reload(item, position, quiet) {
+    holding = false;
+    resumeAt = position;
+    movedAt = Date.now();
+    video.src = mediaUrl();
+    setBuffering(!quiet);
+    if (started && !quiet) play();
+  }
+
+  // Once a second: is a video that should be moving, moving?
+  function watch() {
+    var now = Date.now();
+    var idle = !current || !started || pending || video.className !== 'on' || paused() || video.ended;
+    var mark = idle ? '' : video.currentTime + ' ' + bufferedEnd();
+    if (idle || mark !== aliveMark) {
+      aliveMark = mark;
+      aliveAt = now;
+      return;
+    }
+    if (now - aliveAt < STUCK_SECONDS * 1000) return;
+    aliveAt = now;
+    retry(current, lastPosition, true, false);
+  }
+
+  // ------------------------------------------------------------ the failures
+
   function forgetErrors() {
     clearTimeout(errorTimer);
+    if (asking) { asking(); asking = null; }
+    pending = null;
+    away = false;
+    broken = false;
     errorCount = 0;
+    tries = 0;
     lastPosition = 0;
     resumeAt = 0;
+    holding = false;
+    setBuffering(false);
   }
 
   function stop() {
     current = null;
+    light = false;
     forgetErrors();
     video.pause();
     video.removeAttribute('src');
     video.load();
     showScreen(started ? 'waiting' : 'start');
     sendState();
+  }
+
+  // This screen stops being the projector for now: nothing plays and nothing is retried.
+  function halt() {
+    clearTimeout(errorTimer);
+    if (asking) { asking(); asking = null; }
+    broken = broken || !!pending;
+    pending = null;
+    holding = false;
+    setBuffering(false);
+    if (current) video.pause();
   }
 
   // The video is over (or cannot play): tell the server, which loads the next one from the
@@ -175,30 +381,78 @@
     stop();
   }
 
-  // The video stopped with an error. Reload it and continue from where it was; only after
-  // several failures in a row count it as finished, so that a short network drop does not
-  // throw away the film and start the next one.
-  function failed() {
-    if (!current) return;
-    if (errorCount >= MAX_ERRORS) { finished(); return; }
-    errorCount++;
-    errorPosition = lastPosition;
-    var item = current;
-    var position = lastPosition;
+  // Asks the server for the first byte of the video: 'there' if it has the video, 'gone' if
+  // it says it has not, 'away' if it does not answer.
+  function ask(done) {
+    var xhr = new XMLHttpRequest();
+    var over = false;
+    function answer(text) {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      asking = null;
+      done(text);
+    }
+    var timer = setTimeout(function () { xhr.abort(); answer('away'); }, ASK_TIMEOUT);
+    asking = function () { over = true; clearTimeout(timer); xhr.abort(); };
+    xhr.open('GET', mediaUrl());
+    xhr.setRequestHeader('Range', 'bytes=0-0');
+    xhr.onload = function () {
+      var ok = xhr.status === 200 || xhr.status === 206;
+      answer(ok ? 'there' : xhr.status === 404 ? 'gone' : 'away');
+    };
+    xhr.onerror = function () { answer('away'); };
+    xhr.send();
+  }
+
+  // The video stopped. Wait a little, ask the server whether it is there, and reload the
+  // video from where it was. `soft` is a stop that is the network's doing: it is not
+  // counted against the video.
+  function retry(item, position, soft, quiet) {
+    holding = false;
+    tries++;
+    errorPosition = position;
+    pending = { item: item, position: position, soft: soft, quiet: quiet };
+    setBuffering(!quiet, away ? AWAY_TEXT : 'Відновлюю показ…');
     clearTimeout(errorTimer);
-    errorTimer = setTimeout(function () {
-      if (current !== item) return;
-      resumeAt = position;
-      video.src = '/media/' + item.id;
-      if (started) play();
-    }, 2000 * errorCount);
+    errorTimer = setTimeout(attempt, Math.min(RETRY_STEP * tries, RETRY_LIMIT));
+  }
+
+  function attempt() {
+    var job = pending;
+    clearTimeout(errorTimer);
+    if (!job || asking || current !== job.item) return;
+    ask(function (answer) {
+      if (pending !== job || current !== job.item) return;
+      if (answer === 'gone') { finished(); return; }
+      if (answer === 'away') {
+        // However the trouble began, by now it is the network's.
+        away = true;
+        retry(job.item, job.position, true, job.quiet);
+        return;
+      }
+      away = false;
+      if (!job.soft && ++errorCount > MAX_ERRORS) { finished(); return; }
+      pending = null;
+      reload(job.item, job.position, job.quiet);
+    });
+  }
+
+  // The browser gave up on the video.
+  function failed() {
+    if (!current || pending) return;
+    // A download that broke off is the network's doing, and the browser says so. A video
+    // that would not load at all looks the same as a server that is away: asking tells.
+    var soft = !!video.error && video.error.code === 2;
+    retry(current, lastPosition, soft, paused());
   }
 
   function trackPosition() {
     updateBar();
     if (!current || resumeAt > 0 || !(video.currentTime > 0)) return;
     // Ten seconds of playback past the failure: the trouble is over.
-    if (errorCount && video.currentTime > errorPosition + 10) errorCount = 0;
+    if ((errorCount || tries) && video.currentTime > errorPosition + 10) { errorCount = 0; tries = 0; }
+    if (buffering && !video.paused && !video.seeking && video.currentTime !== lastPosition) flowing();
     lastPosition = video.currentTime;
   }
 
@@ -224,7 +478,7 @@
   }
 
   function togglePause() {
-    if (video.paused) play(); else video.pause();
+    if (paused()) play(); else pause();
   }
 
   // The next video of the queue: the server knows which, and says if there is none.
@@ -292,7 +546,7 @@
       press(PLAY_BUTTON);
     } else if (key === 'play' || key === 'pause') {
       focusBar(PLAY_BUTTON);
-      if (key === 'play') play(); else video.pause();
+      if (key === 'play') play(); else pause();
     } else if (key === 'back') {
       press(0);
     } else if (key === 'forward') {
@@ -323,11 +577,16 @@
     if (test && (action === 'load' || action === 'stop')) abortTest();
     if (action === 'load') {
       forgetErrors();
-      current = { id: command.video_id, name: command.name };
+      stalls = 0;
+      current = { id: command.video_id, name: command.name, light: !!command.light };
+      // A network that was too slow a while ago gets the light version from the start.
+      light = current.light && Date.now() < lightUntil;
       barTitle.textContent = current.name;  // the bar may be showing, after «next» pressed here
-      video.src = '/media/' + command.video_id;
+      movedAt = Date.now();
+      video.src = mediaUrl();
       if (started) {
         showScreen('playing');
+        setBuffering(true);
         play();
       }
     } else if (!current) {
@@ -335,7 +594,7 @@
     } else if (action === 'play') {
       play();
     } else if (action === 'pause') {
-      video.pause();
+      pause();
     } else if (action === 'seek') {
       errorCount = 0;
       seekTo(command.value);
@@ -358,6 +617,8 @@
       retryDelay = 1000;
       waitingText.textContent = WAITING_HINT;
       sendState();
+      // The server is back: a video that waits for it need not wait any longer.
+      if (pending && away) attempt();
     };
     socket.onmessage = function (event) {
       var message;
@@ -373,7 +634,7 @@
       // Another screen took over (4000), or a phone disconnected this one (4001): either way
       // this page stops being the projector until someone here asks for it again.
       if (event.code === 4000 || event.code === 4001) {
-        if (current) { video.pause(); }
+        halt();
         document.getElementById('replaced-text').textContent = event.code === 4001
           ? 'Цей екран від’єднали з телефона'
           : 'Показ відкрито на іншому екрані';
@@ -654,7 +915,7 @@
   function startPairing() {
     clearTimeout(pairTimer);
     clearTimeout(retryTimer);
-    if (current) { video.pause(); }
+    halt();
     pairQr.className = '';
     pairText.textContent = (linkSpent ? 'Це посилання вже не діє. ' : '') + PAIR_HINT;
     showScreen('pair');
@@ -684,11 +945,23 @@
   }
 
   video.addEventListener('play', function () { updateBar(); sendState(); });
-  video.addEventListener('pause', function () { showBar(); sendState(); });
-  video.addEventListener('seeking', function () { showBar(); });
-  video.addEventListener('seeked', sendState);
+  video.addEventListener('pause', function () {
+    if (holding) return;  // the page's own doing, not a pause
+    showBar();
+    sendState();
+  });
+  video.addEventListener('seeking', function () {
+    movedAt = Date.now();
+    // Whoever moves the position gets it at once, not after the reserve.
+    if (holding) play();
+    showBar();
+  });
+  video.addEventListener('seeked', function () { movedAt = Date.now(); sendState(); });
+  video.addEventListener('waiting', waiting);
+  video.addEventListener('playing', flowing);
   video.addEventListener('volumechange', sendState);
   video.addEventListener('loadedmetadata', function () {
+    movedAt = Date.now();
     if (resumeAt > 0) {
       var position = resumeAt;
       resumeAt = 0;
@@ -706,6 +979,7 @@
     if (linkToken) { redeemLink(); return; }
     if (current) {
       showScreen('playing');
+      setBuffering(true);
       play();
     } else {
       showScreen('waiting');
@@ -716,6 +990,8 @@
   document.getElementById('takeover-btn').addEventListener('click', function () {
     enterFullscreen();
     showScreen(!started ? 'start' : current ? 'playing' : 'waiting');
+    // A video that was being reloaded when this screen was sent away is reloaded now.
+    if (broken && current) { broken = false; reload(current, lastPosition, !started); }
     connect();
   });
 
@@ -739,7 +1015,13 @@
     if (watching()) showBar();
   });
 
-  setInterval(sendState, 1000);
+  setInterval(function () {
+    checkHold();
+    watch();
+    sendState();
+  }, 1000);
+
+  try { lightUntil = Number(window.localStorage.getItem(LIGHT_KEY)) || 0; } catch (e) {}
 
   function noServer() {
     showScreen('waiting');

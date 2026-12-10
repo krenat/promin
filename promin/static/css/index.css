@@ -197,6 +197,7 @@ input[type=range] { flex: 1; min-width: 0; height: 48px; margin: 0; accent-color
 .volume { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .volume svg { width: 24px; height: 24px; fill: currentColor; flex: none; }
 #r-stop { width: 100%; margin-top: 8px; }
+#r-status { margin: -4px 0 4px; color: var(--accent); font-size: 13px; }
 #up-next { margin: -4px 0 4px; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 #player {

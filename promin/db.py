@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 DB_NAME = "promin.db"
 
 # Raise SCHEMA_VERSION and add a step to Database._migrate when the tables change.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 # The tables as version 1 made them; the steps in Database._migrate bring them up to date.
 SCHEMA = """
 CREATE TABLE videos (
@@ -177,6 +177,13 @@ class Database:
                 "ALTER TABLE folders ADD COLUMN hash TEXT;"
                 "ALTER TABLE folders ADD COLUMN rounds INTEGER;"
                 "PRAGMA user_version=2; COMMIT;"
+            )
+        if version < 3:
+            # A video may have a light version, for a slow network: see Video.light.
+            conn.executescript(
+                "BEGIN;"
+                "ALTER TABLE videos ADD COLUMN light INTEGER;"
+                "PRAGMA user_version=3; COMMIT;"
             )
 
     @staticmethod

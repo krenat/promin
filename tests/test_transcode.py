@@ -9,8 +9,18 @@ from pathlib import Path
 
 import pytest
 
-from helpers import FFMPEG, make_client, needs_ffmpeg, upload, wait_done
-from promin.encoding import Encoding
+from helpers import (
+    FFMPEG,
+    NEW_ENCODING,
+    add_fake_video,
+    make_client,
+    needs_ffmpeg,
+    probe_video,
+    upload,
+    wait_done,
+    wait_light,
+)
+from promin.encoding import LIGHT_KBPS, Encoding
 from promin.ffmpeg import (
     HDR_FILTER_ZSCALE,
     ProcessingError,
@@ -350,3 +360,129 @@ def test_unexpected_failure_leaves_no_unfinished_file(client, tmp_path, small_cl
     video = upload(client, small_clip).json()
     assert wait_done(client, video["id"])["status"] == "error"
     assert not list((tmp_path / "videos").glob("*.tmp.mp4"))
+
+
+# ------------------------------------------------------------ the light version
+
+
+def heavy_clip(folder: Path) -> bytes:
+    """Three seconds of 1080p noise at about 8 Mbit/s: a video worth a light version."""
+    path = folder / "heavy.mp4"
+    subprocess.run(
+        [
+            FFMPEG, "-v", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30",
+            "-f", "lavfi", "-i", "sine=frequency=440",
+            "-t", "3", "-vf", "noise=alls=20:allf=t,format=yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "8M", "-c:a", "aac", str(path),
+        ],
+        check=True,
+    )
+    return path.read_bytes()
+
+
+def test_only_a_heavy_video_is_worth_a_light_version():
+    from promin.transcode import needs_light
+
+    def video(**fields) -> dict:
+        return {"size": None, "duration": None, "info": None, **fields}
+
+    megabyte = 1000 * 1000
+    assert needs_light(video(size=60 * megabyte, duration=60.0))        # 8 Mbit/s
+    assert not needs_light(video(size=22 * megabyte, duration=60.0))    # under 3 Mbit/s
+    # Without a length the bitrate that ffprobe read stands in; with nothing known, no.
+    assert needs_light(video(info={"bitrate_kbps": 8000}))
+    assert not needs_light(video(info={"bitrate_kbps": 3000}))
+    assert not needs_light(video())
+
+
+def test_the_light_version_is_small_and_cheap():
+    light = Encoding(crf=27, x264_preset="fast").for_light()
+    assert (light.max_height, light.max_fps, light.max_bitrate_kbps) == (720, 30, LIGHT_KBPS)
+    assert light.crf == 28 and light.x264_preset == "fast"  # coarser, within what x264 is asked for
+    assert light.problem() is None
+    plan = plan_encode(fake_probe(bit_rate="8000000"), light)
+    assert plan["mode"] == "transcode" and plan["max_rate_kbps"] == LIGHT_KBPS
+
+
+@needs_ffmpeg
+def test_a_heavy_video_gets_a_light_version(client, tmp_path, tmp_path_factory):
+    video = wait_done(client, upload(client, heavy_clip(tmp_path_factory.mktemp("heavy"))).json()["id"])
+    assert video["status"] == "ready", video["error"]
+    video = wait_light(client, video["id"])
+    full = tmp_path / "videos" / (video["id"] + ".mp4")
+    light = tmp_path / "videos" / (video["id"] + ".light.mp4")
+    assert 0 < video["light"] <= LIGHT_KBPS * 1.25
+    assert light.stat().st_size < full.stat().st_size * 0.8
+    assert probe_video(light)["height"] == 720 and probe_video(full)["height"] == 1080
+    assert not list((tmp_path / "videos").glob("*.tmp.mp4"))
+
+    assert client.get("/media/" + video["id"]).content == full.read_bytes()
+    assert client.get("/media/" + video["id"] + "?q=light").content == light.read_bytes()
+    first = client.get("/media/" + video["id"] + "?q=light", headers={"Range": "bytes=0-0"})
+    assert first.status_code == 206 and len(first.content) == 1  # what the projector asks before a reload
+
+    # The projector is told that there is something to fall back on.
+    with client.websocket_connect("/ws?role=tv") as tv, client.websocket_connect("/ws?role=remote") as remote:
+        remote.receive_json()
+        remote.send_json({"type": "command", "action": "load", "video_id": video["id"]})
+        assert tv.receive_json()["light"] is True
+
+    assert client.delete("/api/videos/" + video["id"]).status_code == 204
+    assert not light.exists() and not full.exists()
+
+
+@needs_ffmpeg
+def test_a_video_that_is_light_already_gets_none(client, tmp_path, small_clip):
+    video = wait_done(client, upload(client, small_clip).json()["id"])
+    video = wait_light(client, video["id"])
+    assert video["light"] == 0
+    assert not (tmp_path / "videos" / (video["id"] + ".light.mp4")).exists()
+    # Asked for the light version, the server gives the only one there is.
+    full = (tmp_path / "videos" / (video["id"] + ".mp4")).read_bytes()
+    assert client.get("/media/" + video["id"] + "?q=light").content == full
+
+
+@needs_ffmpeg
+def test_light_versions_wait_until_they_are_switched_on(tmp_path, small_clip):
+    with make_client(tmp_path) as c:
+        assert c.put("/api/settings", json=NEW_ENCODING).status_code == 200  # light: False
+        video = wait_done(c, upload(c, small_clip).json()["id"])
+        time.sleep(0.5)
+        assert c.get("/api/videos").json()["videos"][0]["light"] is None
+        # Switched on, the videos that are there already are looked at too.
+        assert c.put("/api/settings", json={**NEW_ENCODING, "light": True}).status_code == 200
+        assert wait_light(c, video["id"])["light"] == 0
+
+
+@needs_ffmpeg
+def test_videos_processed_before_are_looked_at_on_start(tmp_path, small_clip):
+    with make_client(tmp_path) as c:
+        assert c.put("/api/settings", json=NEW_ENCODING).status_code == 200
+        video = wait_done(c, upload(c, small_clip).json()["id"])
+        assert c.put("/api/settings", json={**NEW_ENCODING, "light": True}).status_code == 200
+        c.app.state.services.videos.update(video["id"], light=None)
+    with make_client(tmp_path) as c:
+        assert wait_light(c, video["id"])["light"] == 0
+
+
+def test_a_light_version_that_fails_leaves_the_video_as_it_is(client, tmp_path):
+    add_fake_video(client, tmp_path, "aaa")  # one byte is not a video: ffprobe refuses it
+    services = client.app.state.services
+    services.videos.update("aaa", size=60 * 1000 * 1000, duration=60.0)
+    services.transcoder.ffmpeg = services.transcoder.ffmpeg or "/bin/false"
+    services.transcoder.ffprobe = "/bin/false"
+    services.transcoder.enqueue_light("aaa")
+    video = wait_light(client, "aaa")
+    assert (video["status"], video["light"], video["error"]) == ("ready", 0, None)
+    assert client.get("/media/aaa?q=light").content == b"v"
+
+
+def test_a_missing_light_file_falls_back_to_the_full_video(client, tmp_path):
+    add_fake_video(client, tmp_path, "aaa")
+    client.app.state.services.videos.update("aaa", light=2400)
+    assert client.get("/media/aaa?q=light").content == b"v"
+    (tmp_path / "videos" / "aaa.light.mp4").write_bytes(b"light")
+    assert client.get("/media/aaa?q=light").content == b"light"
+    assert client.get("/media/aaa").content == b"v"
+    assert client.get("/media/aaa?q=other").content == b"v"

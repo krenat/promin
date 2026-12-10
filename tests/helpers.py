@@ -78,6 +78,17 @@ def wait_done(client: TestClient, video_id: str, timeout: float = 60) -> dict:
     raise AssertionError("processing did not finish in %s s" % timeout)
 
 
+def wait_light(client: TestClient, video_id: str, timeout: float = 60) -> dict:
+    """Waits until the worker has looked at the light version of a finished video."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        videos = {v["id"]: v for v in client.get("/api/videos").json()["videos"]}
+        if videos[video_id]["light"] is not None:
+            return videos[video_id]
+        time.sleep(0.1)
+    raise AssertionError("the light version was not looked at in %s s" % timeout)
+
+
 def probe_video(path: Path) -> dict:
     out = subprocess.run(
         [
@@ -100,7 +111,7 @@ def add_user(client: TestClient, username: str = "olena", password: str = VIEWER
 def tv_state(**fields) -> dict:
     state = {
         "type": "state", "video_id": None, "name": None, "position": 0, "duration": 0,
-        "paused": True, "volume": 1, "started": True,
+        "paused": True, "volume": 1, "started": True, "buffering": False, "light": False,
     }
     state.update(fields)
     return state
@@ -123,7 +134,7 @@ def pair_status(tv: TestClient, token: str) -> str:
 
 NEW_ENCODING = {
     "max_height": 2160, "max_fps": 30, "max_bitrate_kbps": 30000, "crf": 19,
-    "audio_bitrate_kbps": 192, "x264_preset": "fast",
+    "audio_bitrate_kbps": 192, "x264_preset": "fast", "light": False,
 }
 
 

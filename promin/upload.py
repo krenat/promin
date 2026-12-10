@@ -85,4 +85,5 @@ async def receive_upload(
         "error": None,
         "folder": folder,
         "info": None,
+        "light": None,
     }

@@ -50,3 +50,7 @@ section { margin-top: 48px; }
 #check-result li span:last-child { color: var(--muted); text-align: right; }
 #check-result li.bad span:last-child { color: var(--danger); }
 #check-result .small { color: var(--muted); overflow-wrap: anywhere; }
+/* A switch: the box and its words on one line. */
+label.check { display: flex; align-items: center; gap: 12px; min-height: 48px; color: var(--text, inherit); font-size: 16px; }
+label.check input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--accent); }
+#check-result .buttons { margin: 0 0 16px; }
