@@ -61,14 +61,32 @@ video.on { display: block; }
   left: 0; right: 0; bottom: 0;
   padding: 0 48px 40px;
   opacity: 0;
-  transition: opacity 150ms;
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.75), rgba(0, 0, 0, 0));
-  pointer-events: none;
+  /* Hidden for real, so that its buttons take neither the focus nor a press. */
+  visibility: hidden;
+  transition: opacity 150ms, visibility 0s 150ms;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0));
 }
-#bar.on { opacity: 1; }
-#bar-title { padding-top: 64px; margin-bottom: 16px; font-weight: 600; }
+#bar.on { opacity: 1; visibility: visible; transition: opacity 150ms; }
+#bar-head { display: flex; align-items: flex-end; justify-content: space-between; padding-top: 64px; margin-bottom: 16px; }
+#bar-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#bar-time { margin-left: 32px; white-space: nowrap; color: #9AA0AA; }
 #bar-track { height: 6px; background: rgba(242, 240, 234, 0.25); border-radius: 3px; overflow: hidden; }
 #bar-fill { height: 100%; width: 0; background: #FFC53D; }
+/* The player's own buttons, for the projector's remote or a mouse. */
+#bar-buttons { display: flex; justify-content: center; margin-top: 28px; }
+#bar button {
+  margin: 0 16px;
+  min-width: 0;
+  width: 88px; height: 88px;
+  padding: 0;
+  color: #F2F0EA;
+  background: rgba(242, 240, 234, 0.14);
+  border-radius: 50%;
+}
+#bar button:focus { color: #0F1115; background: #FFC53D; outline-offset: 4px; }
+#bar button svg { display: block; margin: 0 auto; width: 40px; height: 40px; fill: currentColor; }
+#bar-play .icon-play, #bar-play.paused .icon-pause { display: none; }
+#bar-play.paused .icon-play { display: block; }
 /* What the projector check is playing, over the test clip. */
 #note {
   position: absolute;

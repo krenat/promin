@@ -221,6 +221,148 @@ test('the page reports its state every second', () => {
   assert.equal(state.duration, 600);
 });
 
+// ------------------------------------------------ the player's own buttons
+
+const OK = 13, LEFT = 37, UP = 38, RIGHT = 39;
+
+test('OK on the projector\'s remote pauses and plays, and the phones hear of it', () => {
+  const page = connectedPage();
+  playing(page);
+
+  assert.equal(page.key(OK).prevented, true);
+  assert.equal(page.video.paused, true);
+  assert.equal(page.socket.state().paused, true);
+  assert.equal(page.el('bar').className, 'on');
+  assert.equal(page.focused, 'bar-play');
+  assert.equal(page.el('bar-play').className, 'paused');
+  // A browser that also sends a click for the same press does not undo it.
+  page.click('bar-play');
+  page.click('video');
+  assert.equal(page.video.paused, true);
+
+  page.advance(1000);
+  page.key(OK);
+  assert.equal(page.video.paused, false);
+  assert.equal(page.el('bar-play').className, '');
+  assert.equal(page.socket.state().paused, false);
+});
+
+test('the arrows choose a button, OK presses it, and the buttons hide when left alone', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(100);
+
+  page.key(LEFT);                       // the first press only shows the buttons
+  assert.equal(page.focused, 'bar-back');
+  assert.equal(page.video.currentTime, 100);
+  assert.equal(page.el('bar-time').textContent, '1:40 / 10:00');
+  page.key(OK);
+  page.key(OK);
+  assert.equal(page.video.currentTime, 80);
+  page.key(LEFT);                       // nothing further to the left
+  assert.equal(page.focused, 'bar-back');
+
+  [RIGHT, RIGHT].forEach((key) => page.key(key));
+  assert.equal(page.focused, 'bar-forward');
+  page.key(OK);
+  assert.equal(page.video.currentTime, 90);
+  assert.equal(page.video.paused, false);
+
+  page.advance(5999);                   // longer than after a command from the phone
+  assert.equal(page.el('bar').className, 'on');
+  page.advance(1);
+  assert.equal(page.el('bar').className, '');
+  assert.equal(page.focused, null);
+  page.key(UP);                         // and they come back on «pause»
+  assert.equal(page.focused, 'bar-play');
+  assert.equal(page.video.paused, false);
+});
+
+test('«next» on the projector asks the server, which may answer that the queue is empty', () => {
+  const page = connectedPage();
+  playing(page);
+  [RIGHT, RIGHT, OK].forEach((key) => page.key(key));
+  assert.equal(page.focused, 'bar-next');
+  assert.deepEqual(page.socket.take('next'), [{ type: 'next' }]);
+  assert.equal(page.video.src, '/media/aaa');  // it plays on until the server sends another
+
+  page.socket.onmessage({ data: JSON.stringify({ type: 'notice', text: 'Черга порожня' }) });
+  assert.equal(page.el('note').textContent, 'Черга порожня');
+  assert.equal(page.el('note').className, 'on');
+  page.advance(3000);
+  assert.equal(page.el('note').className, '');
+});
+
+test('a key held down pauses once and skips one video, but keeps rewinding', () => {
+  // An old browser does not mark the repeats of a held key; a newer one does.
+  [undefined, { repeat: true }].forEach((fields) => {
+    const page = connectedPage();
+    playing(page);
+    page.video.at(100);
+    page.hold(OK, 6, fields);
+    assert.equal(page.video.paused, true);
+    page.hold(176, 6, fields);
+    assert.deepEqual(page.socket.take('next'), [{ type: 'next' }]);
+    page.hold(412, 3, fields);
+    assert.equal(page.video.currentTime, 70);
+    page.key(179);  // let go and pressed again, a key works at once
+    assert.equal(page.video.paused, false);
+    page.key(179);
+    assert.equal(page.video.paused, true);
+  });
+});
+
+test('the bar names the video that «next» brought', () => {
+  const page = connectedPage();
+  playing(page);
+  [RIGHT, RIGHT, OK].forEach((key) => page.key(key));
+  page.socket.command('load', { video_id: 'bbb', name: 'Інший.mp4' });
+  assert.equal(page.el('bar').className, 'on');
+  assert.equal(page.el('bar-title').textContent, 'Інший.mp4');
+});
+
+test('the media keys of a remote and a mouse work the player too', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(100);
+  page.key(19);    // pause
+  assert.equal(page.video.paused, true);
+  page.key(19);
+  assert.equal(page.video.paused, true);
+  page.key(415);   // play
+  assert.equal(page.video.paused, false);
+  page.key(179);   // play or pause
+  assert.equal(page.video.paused, true);
+  page.key(417);   // forward
+  page.key(412);   // back
+  page.key(412);
+  assert.equal(page.video.currentTime, 90);
+  page.key(176);   // the next one
+  assert.deepEqual(page.socket.take('next'), [{ type: 'next' }]);
+
+  page.advance(10000);
+  assert.equal(page.el('bar').className, '');
+  page.mouseMoved();
+  assert.equal(page.el('bar').className, 'on');
+  page.click('video');
+  assert.equal(page.video.paused, false);
+  page.click('bar-forward');
+  assert.equal(page.video.currentTime, 100);
+  assert.equal(page.key(65).prevented, false);  // any other key is not the page's business
+});
+
+test('with no video on the screen the keys are left to the browser', () => {
+  const page = connectedPage({ started: false });
+  assert.equal(page.key(OK).prevented, false);  // OK presses the start button by itself
+  page.click('start-btn');
+  [OK, LEFT, RIGHT, 179, 176].forEach((key) => assert.equal(page.key(key).prevented, false));
+  page.mouseMoved();
+  assert.equal(page.el('bar').className, '');
+  assert.equal(page.focused, 'start-btn');
+  assert.deepEqual(page.socket.take('next'), []);
+  assert.equal(page.fullscreen, 2);  // once from the start button, and OK asked for it again
+});
+
 // ------------------------------------------------------ the end and the errors
 
 test('the end of a video is reported before the page forgets what was playing', () => {

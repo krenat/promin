@@ -130,6 +130,22 @@ def test_next_plays_the_queue_in_order(client, tmp_path):
     assert queue_names(client) == []
 
 
+def test_the_projector_can_ask_for_the_next_video_itself(client, tmp_path):
+    add_fake_video(client, tmp_path, "aaa")
+    client.post("/api/queue", json={"video_id": "aaa"})
+    with client.websocket_connect("/ws?role=tv") as tv, client.websocket_connect("/ws?role=remote") as remote:
+        remote.receive_json()  # tv connected
+        remote.receive_json()  # the queue
+        # The «next» button of the player on the projector's screen.
+        tv.send_json({"type": "next"})
+        assert tv.receive_json() == {"type": "command", "action": "load", "video_id": "aaa", "name": "aaa.mp4"}
+        assert remote.receive_json() == {"type": "queue", "queue": []}
+
+        # With nothing queued the projector is told so, and keeps what it plays.
+        tv.send_json({"type": "next"})
+        assert tv.receive_json() == {"type": "notice", "text": "Черга порожня"}
+
+
 def test_a_stale_end_report_does_not_skip_a_video(client, tmp_path):
     for video_id in ("aaa", "bbb"):
         add_fake_video(client, tmp_path, video_id)
