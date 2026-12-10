@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.requests import ClientDisconnect
 
-from ..library import clean_name
+from ..library import LIGHT_SUFFIX, clean_name
 from ..upload import UploadError, check_upload, receive_upload
 from .deps import ADMIN, AUTH, MEMBER, Svc, Who, page
 
@@ -106,7 +106,7 @@ async def retry_video(video_id: str, svc: Svc, who: Who) -> Dict[str, Any]:
 
 
 @router.get("/media/{video_id}", dependencies=AUTH)
-async def media(video_id: str, svc: Svc, who: Who) -> FileResponse:
+async def media(video_id: str, svc: Svc, who: Who, q: Optional[str] = None) -> FileResponse:
     item = svc.video_for(video_id, who)
     if item is None and svc.hub.granted == video_id and svc.hub.tv_who == who:
         # The projector's screen, showing what a phone with the folder open sent it.
@@ -114,6 +114,10 @@ async def media(video_id: str, svc: Svc, who: Who) -> FileResponse:
     path = svc.settings.videos_dir / (video_id + ".mp4")
     if not item or item["status"] != "ready" or not path.is_file():
         raise HTTPException(404, "Відео не знайдено")
+    # The light version, for a projector on a slow network; the full one if there is none.
+    light = svc.settings.videos_dir / (video_id + LIGHT_SUFFIX)
+    if q == "light" and item["light"] and light.is_file():
+        path = light
     # FileResponse handles Range requests itself; seeking needs them.
     return FileResponse(path, media_type="video/mp4")
 

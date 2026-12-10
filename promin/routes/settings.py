@@ -14,6 +14,8 @@ from ..encoding import (
     CRF_RANGE,
     FPS_CHOICES,
     HEIGHTS,
+    LIGHT_HEIGHT,
+    LIGHT_KBPS,
     SUGGESTED_KBPS,
     X264_PRESETS,
     Encoding,
@@ -31,6 +33,7 @@ class EncodingBody(BaseModel):
     crf: int
     audio_bitrate_kbps: int
     x264_preset: str
+    light: bool = True
 
 
 def encoding_payload(encoding: EncodingStore) -> Dict[str, Any]:
@@ -46,6 +49,7 @@ def encoding_payload(encoding: EncodingStore) -> Dict[str, Any]:
             "x264_preset": list(X264_PRESETS),
         },
         "suggested_kbps": SUGGESTED_KBPS,
+        "light": {"height": LIGHT_HEIGHT, "kbps": LIGHT_KBPS},
     }
 
 
@@ -68,4 +72,6 @@ async def put_settings(body: EncodingBody, svc: Svc) -> Dict[str, Any]:
     if problem:
         raise HTTPException(400, problem)
     svc.encoding.set(chosen)
+    # Switched on, the light versions of the videos that are there already get made too.
+    svc.transcoder.enqueue_missing_light()
     return encoding_payload(svc.encoding)

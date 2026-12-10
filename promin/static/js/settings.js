@@ -38,7 +38,10 @@ function fillSelect(select, values, label) {
 }
 
 function show(values) {
-  Object.keys(values).forEach(function (key) { form[key].value = values[key]; });
+  Object.keys(values).forEach(function (key) {
+    if (form[key].type === 'checkbox') form[key].checked = !!values[key];
+    else form[key].value = values[key];
+  });
   updateHints();
 }
 
@@ -92,6 +95,11 @@ function build(data) {
   form.crf.max = choices.crf[1];
   document.getElementById('crf-hint').textContent =
     'Від ' + choices.crf[0] + ' до ' + choices.crf[1] + '. Менше число — краща якість і більший файл; типове значення ' + defaults.crf + '.';
+  document.getElementById('light-hint').textContent =
+    'Крім повного відео, сервер робить ще одне: до ' + data.light.height + 'p і ' + data.light.kbps +
+    ' кбіт/с. Проектор сам переходить на нього, коли повне відео раз у раз зупиняється через повільну мережу. ' +
+    'Обробка триває довше, а відео займає на диску приблизно на третину більше. ' +
+    'Для готових відео легку версію буде зроблено у фоні.';
   show(data.encoding);
   save.disabled = false;
   reset.disabled = false;
@@ -119,7 +127,8 @@ form.addEventListener('submit', function (e) {
     max_bitrate_kbps: Number(form.max_bitrate_kbps.value),
     crf: Number(form.crf.value),
     audio_bitrate_kbps: Number(form.audio_bitrate_kbps.value),
-    x264_preset: form.x264_preset.value
+    x264_preset: form.x264_preset.value,
+    light: form.light.checked
   }).then(function (data) {
     show(data.encoding);
     say('Збережено. Діятиме для наступних відео.', false);
@@ -167,6 +176,22 @@ function showResult(result) {
         : ', тож стеля бітрейту — щонайбільше ' + fits.network_kbps + ' кбіт/с.');
   }
   add(checkResult, 'p', network);
+  if (fits.max_height) {
+    // What the check found, put into the form: the person still has to save it.
+    var apply = add(add(checkResult, 'div', '', 'buttons'), 'button', 'Підставити ці значення', 'outline');
+    apply.type = 'button';
+    apply.addEventListener('click', function () {
+      var kbps = SUGGESTED_KBPS[fits.max_height];
+      if (fits.network_kbps) kbps = Math.min(kbps, fits.network_kbps);
+      kbps = Math.max(Number(form.max_bitrate_kbps.min), Math.min(kbps, Number(form.max_bitrate_kbps.max)));
+      form.max_height.value = fits.max_height;
+      form.max_fps.value = fits.max_fps;
+      form.max_bitrate_kbps.value = Math.floor(kbps / 100) * 100;
+      updateHints();
+      say('Значення з перевірки підставлено. Натисніть «Зберегти», щоб вони почали діяти.', false);
+      form.scrollIntoView();
+    });
+  }
   var list = add(checkResult, 'ul', '');
   var counted = false;
   var played = false;

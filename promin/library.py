@@ -13,6 +13,9 @@ from .db import Database
 
 ALLOWED_EXT = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".3gp"}
 
+# The light version of <id>.mp4 lies next to it under this ending.
+LIGHT_SUFFIX = ".light.mp4"
+
 QUEUE_MAX = 200
 FOLDERS_MAX = 100
 FOLDER_NAME_MAX = 60
@@ -45,6 +48,9 @@ class Video(TypedDict):
     error: Optional[str]
     folder: Optional[str]
     info: Optional[VideoInfo]
+    # The light version, for a network too slow for the full one: its bitrate in kbit/s,
+    # 0 if the video has none (it is light enough already), None if nobody has looked yet.
+    light: Optional[int]
 
 
 class Folder(TypedDict):
@@ -97,6 +103,7 @@ def _video(row: sqlite3.Row) -> Video:
         created=row["created"], source=row["source"], duration=row["duration"],
         thumb=bool(row["thumb"]), thumb_v=row["thumb_v"], error=row["error"],
         folder=row["folder"], info=json.loads(row["info"]) if row["info"] else None,
+        light=row["light"],
     )
 
 

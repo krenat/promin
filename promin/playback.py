@@ -33,6 +33,8 @@ class Playback:
         hub.granted = item["id"] if self.folders.is_locked(item["folder"]) else None
         await hub.send(hub.tv, {
             "type": "command", "action": "load", "video_id": item["id"], "name": item["name"],
+            # Whether there is a light version to fall back on if the network is slow.
+            "light": bool(item["light"]),
         })
 
     async def play_next(self) -> bool:

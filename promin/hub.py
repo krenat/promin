@@ -26,6 +26,8 @@ class PlayerState(TypedDict):
     volume: float
     paused: bool
     started: bool  # whether someone pressed the start button, which allows sound
+    buffering: bool  # playback is waiting for data: a slow network, or a reload after a failure
+    light: bool  # the light version is the one showing
 
 
 class Hub:
@@ -68,4 +70,6 @@ def clean_state(message: Dict[str, Any]) -> PlayerState:
         "volume": max(0.0, min(number("volume"), 1.0)),
         "paused": bool(message.get("paused")),
         "started": bool(message.get("started")),
+        "buffering": bool(message.get("buffering")),
+        "light": bool(message.get("light")),
     }

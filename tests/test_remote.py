@@ -42,6 +42,17 @@ def test_remote_sees_projector_come_and_go(client):
             state = remote.receive_json()
             assert state["type"] == "state"
             assert (state["video_id"], state["position"], state["paused"]) == ("abc", 12.5, False)
+            assert (state["buffering"], state["light"]) == (False, False)
+            # A projector that waits for data, showing the light version, says so to the remotes.
+            tv.send_json(tv_state(video_id="abc", name="Clip", buffering=True, light=1))
+            state = remote.receive_json()
+            assert (state["buffering"], state["light"]) == (True, True)
+            # One that runs an older page says neither, and that reads as no.
+            old = tv_state(video_id="abc", name="Clip")
+            del old["buffering"], old["light"]
+            tv.send_json(old)
+            state = remote.receive_json()
+            assert (state["buffering"], state["light"]) == (False, False)
         assert remote.receive_json() == {"type": "tv", "connected": False}
 
 
@@ -73,6 +84,7 @@ def test_remote_controls_projector(client, viewer, small_clip):
         remote.send_json({"type": "command", "action": "load", "video_id": video["id"]})
         assert tv.receive_json() == {
             "type": "command", "action": "load", "video_id": video["id"], "name": "party.mp4",
+            "light": False,
         }
         remote.send_json({"type": "command", "action": "seek", "value": 42})
         assert tv.receive_json() == {"type": "command", "action": "seek", "value": 42.0}

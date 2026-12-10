@@ -57,6 +57,13 @@ export function updateRemote() {
   if (!watched) setTimeout(fitDock, 0);
   if (!active) return;
   document.getElementById('remote-title').textContent = state.tvState.name || '';
+  // What the projector is struggling with, if anything: a paused video is not waiting.
+  var notes = [];
+  if (state.tvState.buffering && !state.tvState.paused) notes.push('Буферизація…');
+  if (state.tvState.light) notes.push('Легша версія: повільний інтернет');
+  var status = document.getElementById('r-status');
+  status.hidden = !notes.length;
+  status.textContent = notes.join(' · ');
   var icon = state.tvState.paused ? ICON_PLAY : ICON_PAUSE;
   document.getElementById('r-play-icon').setAttribute('d', icon);
   document.getElementById('r-mini-icon').setAttribute('d', icon);

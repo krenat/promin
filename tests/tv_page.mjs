@@ -30,10 +30,19 @@ function element(id) {
 // A <video>: it plays when told to and otherwise does only what a test makes it do.
 function videoElement(id) {
   const node = element(id);
+  Object.defineProperty(node, 'buffered', {
+    get() {
+      const end = this.downloaded;
+      if (end === null) return undefined;
+      return { length: end > 0 ? 1 : 0, start: () => 0, end: () => end };
+    },
+  });
   return Object.assign(node, {
     paused: true, currentTime: 0, duration: NaN, volume: 1, muted: false,
+    seeking: false, error: null,
     refuses: null,  // an error for play() to fail with, as a browser that wants a press does
     plays: 0, loads: 0,
+    downloaded: null,  // how far the download has got; null in a browser that does not say
     play() {
       this.plays++;
       if (this.refuses) {
@@ -50,6 +59,10 @@ function videoElement(id) {
     loaded(duration) { this.duration = duration; this.emit('loadedmetadata'); },
     // Playback reached this second.
     at(seconds) { this.currentTime = seconds; this.emit('timeupdate'); },
+    // The browser gave up on the video; code 2 is a download that broke off.
+    fail(code) { this.error = code ? { code } : null; this.emit('error'); },
+    // Playback ran out of data, with the download this far.
+    starve(downloaded) { this.downloaded = downloaded; this.emit('waiting'); },
   });
 }
 
@@ -131,7 +144,11 @@ export function openPage(path) {
       this.status = status;
       this.responseText = data === undefined ? '' : JSON.stringify(data);
       this.response = response;
-      this.onload();
+      // The headers come first; a page that has heard enough stops the request there.
+      this.readyState = 2;
+      if (this.onreadystatechange) this.onreadystatechange();
+      this.readyState = 4;
+      if (!this.aborted) this.onload();
     },
     fail() { this.onerror(); },
   };

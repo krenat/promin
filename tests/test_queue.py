@@ -114,7 +114,7 @@ def test_next_plays_the_queue_in_order(client, tmp_path):
         remote.receive_json()  # tv connected
         remote.receive_json()  # the queue
         remote.send_json({"type": "command", "action": "next"})
-        assert tv.receive_json() == {"type": "command", "action": "load", "video_id": "aaa", "name": "aaa.mp4"}
+        assert tv.receive_json() == {"type": "command", "action": "load", "video_id": "aaa", "name": "aaa.mp4", "light": False}
         assert [q["video_id"] for q in remote.receive_json()["queue"]] == ["bbb"]
 
         # The projector reports the end of the video it plays: the next one starts by itself.
@@ -138,7 +138,7 @@ def test_the_projector_can_ask_for_the_next_video_itself(client, tmp_path):
         remote.receive_json()  # the queue
         # The «next» button of the player on the projector's screen.
         tv.send_json({"type": "next"})
-        assert tv.receive_json() == {"type": "command", "action": "load", "video_id": "aaa", "name": "aaa.mp4"}
+        assert tv.receive_json() == {"type": "command", "action": "load", "video_id": "aaa", "name": "aaa.mp4", "light": False}
         assert remote.receive_json() == {"type": "queue", "queue": []}
 
         # With nothing queued the projector is told so, and keeps what it plays.

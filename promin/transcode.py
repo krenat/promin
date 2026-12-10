@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import os
 import shutil
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .config import Settings
-from .encoding import EncodingStore
+from .encoding import LIGHT_KBPS, LIGHT_MAX_SHARE, LIGHT_WORTH, EncodingStore
 from .ffmpeg import (
     ProcessingError,
     build_ffmpeg_args,
@@ -21,7 +22,7 @@ from .ffmpeg import (
     thumbnail_args,
     video_info,
 )
-from .library import VideoInfo, VideoStore, remove_files
+from .library import LIGHT_SUFFIX, Video, VideoInfo, VideoStore, remove_files
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +33,20 @@ THUMB_VERSION = 2
 FFMPEG_STALL_SECONDS = 10 * 60
 PROBE_TIMEOUT_SECONDS = 2 * 60
 THUMB_TIMEOUT_SECONDS = 2 * 60
+
+# What the worker does with a video, most urgent first: an upload waits for nobody's
+# light version.
+JOB_PROCESS, JOB_LIGHT = 0, 1
+
+
+def needs_light(item: Video) -> bool:
+    """Whether a finished video is heavy enough for a light version to be worth making."""
+    kbps = 0.0
+    if item["size"] and item["duration"]:
+        kbps = item["size"] * 8 / item["duration"] / 1000
+    elif item["info"]:
+        kbps = item["info"]["bitrate_kbps"]
+    return kbps > LIGHT_KBPS * LIGHT_WORTH
 
 
 class Transcoder:
@@ -44,14 +59,18 @@ class Transcoder:
         self.hdr_filter: Optional[str] = None
         self.stall_seconds = FFMPEG_STALL_SECONDS
         self.progress: Dict[str, float] = {}
-        self._queue: Optional[asyncio.Queue[str]] = None
+        self._queue: Optional[asyncio.PriorityQueue[Tuple[int, int, str]]] = None
+        self._order = itertools.count()  # keeps jobs of one kind in the order they came
+        self._light_waiting: Set[str] = set()  # videos whose light version is in the queue
+        self._light_running = False  # the worker is on a light version right now,
+        self._light_stopped = False  # and it was stopped to let an upload through
         self._task: Optional[asyncio.Task[None]] = None
         self._thumb_task: Optional[asyncio.Task[None]] = None
         self._current_id: Optional[str] = None
         self._current_proc: Optional[asyncio.subprocess.Process] = None
 
     async def start(self) -> None:
-        self._queue = asyncio.Queue()
+        self._queue = asyncio.PriorityQueue()
         if self.ffmpeg:
             self.hdr_filter = await asyncio.to_thread(detect_hdr_filter, self.ffmpeg)
             if self.hdr_filter is None:
@@ -79,6 +98,7 @@ class Transcoder:
         """Brings videos processed by older versions up to date, one at a time."""
         await self._backfill_info()
         await self._refresh_thumbnails()
+        self.enqueue_missing_light()
 
     async def _backfill_info(self) -> None:
         """Reads the quality of videos processed before it was recorded."""
@@ -126,7 +146,30 @@ class Transcoder:
 
     def enqueue(self, video_id: str) -> None:
         assert self._queue is not None
-        self._queue.put_nowait(video_id)
+        self._queue.put_nowait((JOB_PROCESS, next(self._order), video_id))
+        # An upload does not wait for somebody's light version, which may take long: that
+        # one is stopped and made again later.
+        if self._light_running:
+            self._light_stopped = True
+            proc = self._current_proc
+            if proc and proc.returncode is None:
+                proc.kill()
+
+    def enqueue_light(self, video_id: str) -> None:
+        """Asks for the light version of a finished video, once nothing else is waiting."""
+        assert self._queue is not None
+        if video_id not in self._light_waiting:
+            self._light_waiting.add(video_id)
+            self._queue.put_nowait((JOB_LIGHT, next(self._order), video_id))
+
+    def enqueue_missing_light(self) -> None:
+        """Asks for the light version of every finished video nobody has looked at yet:
+        those processed before there were light versions, or while they were switched off."""
+        if not self.encoding.get().light or self._queue is None:
+            return
+        for item in sorted(self.videos.list(), key=lambda item: item["created"]):
+            if item["status"] == "ready" and item["light"] is None:
+                self.enqueue_light(item["id"])
 
     def cancel(self, video_id: str) -> None:
         """Stops ffmpeg if it is processing this video right now."""
@@ -137,14 +180,21 @@ class Transcoder:
     async def _run(self) -> None:
         assert self._queue is not None
         while True:
-            video_id = await self._queue.get()
+            job, _, video_id = await self._queue.get()
             try:
-                await self._process(video_id)
+                if job == JOB_LIGHT:
+                    self._light_waiting.discard(video_id)
+                    await self._make_light(video_id)
+                else:
+                    await self._process(video_id)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # one video must not bring the worker down
                 log.exception("Could not process %s", video_id)
-                self.videos.update(video_id, status="error", error=str(exc)[-2000:])
+                if job == JOB_LIGHT:  # the video itself is fine: it only has no light version
+                    self.videos.update(video_id, light=0)
+                else:
+                    self.videos.update(video_id, status="error", error=str(exc)[-2000:])
 
     async def _process(self, video_id: str) -> None:
         item = self.videos.get(video_id)
@@ -188,11 +238,15 @@ class Transcoder:
                 thumb_v=THUMB_VERSION,
                 info=info,
                 error=None,
+                light=None,
             )
             if not updated:
                 remove_files(settings, video_id)
                 return
             src.unlink(missing_ok=True)  # the original stays on the phone
+            # The video can be watched already; its light version follows when the worker is free.
+            (settings.videos_dir / (video_id + LIGHT_SUFFIX)).unlink(missing_ok=True)
+            self.enqueue_light(video_id)
         except ProcessingError as exc:
             # Server paths mean nothing to the user.
             text = str(exc).replace(str(src), item["name"]).replace(str(tmp), "готовий файл")
@@ -205,6 +259,65 @@ class Transcoder:
             tmp.unlink(missing_ok=True)
             self._current_id = None
             self._current_proc = None
+            self.progress.pop(video_id, None)
+
+    async def _make_light(self, video_id: str) -> None:
+        """Makes the light version of a finished video from the finished file (the original
+        is gone by now), or notes that the video needs none."""
+        item = self.videos.get(video_id)
+        settings = self.settings
+        full = settings.videos_dir / (video_id + ".mp4")
+        if not item or item["status"] != "ready" or item["light"] is not None or not full.is_file():
+            return
+        if not self.encoding.get().light or not self.ffmpeg or not self.ffprobe:
+            return  # stays unlooked at, for when it is switched on
+        if not needs_light(item):
+            self.videos.update(video_id, light=0)
+            return
+        # The room that uploads are promised is not spent on light versions: at worst one
+        # comes out nearly as large as the full video. Looked at again on the next start.
+        free = shutil.disk_usage(settings.videos_dir).free
+        if free < full.stat().st_size + settings.disk_reserve_bytes:
+            log.warning("No room for the light version of %s", video_id)
+            return
+        tmp = settings.videos_dir / (video_id + ".light.tmp.mp4")
+        final = settings.videos_dir / (video_id + LIGHT_SUFFIX)
+        self._current_id = video_id
+        self._light_running, self._light_stopped = True, False
+        try:
+            encoding = self.encoding.get().for_light()
+            plan = plan_encode(await self._probe(full), encoding)
+            light = 0
+            if plan["mode"] == "transcode" and not self._light_stopped:
+                args = build_ffmpeg_args(self.ffmpeg, full, tmp, plan, encoding, None)
+                code, err = await self._ffmpeg(args, video_id, plan["duration"])
+                if self.videos.get(video_id) is None:  # deleted meanwhile
+                    remove_files(settings, video_id)
+                    return
+            if self._light_stopped:  # an upload came: this one goes back to the queue
+                self.enqueue_light(video_id)
+                return
+            if plan["mode"] == "transcode":
+                if code != 0:
+                    raise ProcessingError(err.strip() or "ffmpeg завершився з кодом %d" % code)
+                # One that came out nearly as heavy as the full video helps nobody.
+                if tmp.stat().st_size <= full.stat().st_size * LIGHT_MAX_SHARE:
+                    os.replace(tmp, final)
+                    info = await self._info(final)
+                    light = (info["bitrate_kbps"] if info else 0) or LIGHT_KBPS
+            if not self.videos.update(video_id, light=light):
+                remove_files(settings, video_id)
+        except ProcessingError as exc:
+            log.warning("No light version for %s: %s", video_id, str(exc)[-500:])
+            self.videos.update(video_id, light=0)
+        finally:
+            proc = self._current_proc
+            if proc and proc.returncode is None:
+                proc.kill()
+            tmp.unlink(missing_ok=True)
+            self._current_id = None
+            self._current_proc = None
+            self._light_running = False
             self.progress.pop(video_id, None)
 
     async def _probe(self, src: Path) -> Dict[str, Any]:

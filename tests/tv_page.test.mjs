@@ -138,7 +138,10 @@ test('nothing plays before the start button is pressed', () => {
   assert.equal(page.fullscreen, 1);
   assert.deepEqual(
     page.socket.state(),
-    { type: 'state', video_id: 'aaa', name: 'Фільм.mp4', position: 0, duration: 0, paused: false, volume: 1, started: true },
+    {
+      type: 'state', video_id: 'aaa', name: 'Фільм.mp4', position: 0, duration: 0, paused: false,
+      volume: 1, started: true, buffering: true, light: false,
+    },
   );
 });
 
@@ -378,34 +381,190 @@ test('the end of a video is reported before the page forgets what was playing', 
   assert.deepEqual(page.socket.take('ended'), []);
 });
 
+// The page asks the server for the first byte of the video before it reloads it.
+function answer(page, status, id) {
+  const asked = page.request('GET', '/media/' + (id || 'aaa'));
+  assert.equal(asked.headers.Range, 'bytes=0-0');
+  if (!status) { asked.fail(); return; }
+  asked.respond(status);
+  assert.equal(asked.aborted, true);  // the headers were the answer: the body is not downloaded
+}
+
+function asks(page) {
+  return page.requests.filter((r) => r.url.indexOf('/media/') === 0).length;
+}
+
 test('a playback error reloads the video and continues from where it stopped', () => {
   const page = connectedPage();
   playing(page);
   page.video.at(250);
   page.video.src = '';
-  page.video.emit('error');
+  page.video.fail();
   assert.deepEqual(page.socket.take('ended'), []);
+  assert.equal(page.el('status').className, 'on');
 
   page.advance(1999);
-  assert.equal(page.video.src, '');
+  assert.equal(asks(page), 0);
   page.advance(1);
+  assert.equal(page.video.src, '');  // not before the server says it has the video
+  answer(page, 206);
   assert.equal(page.video.src, '/media/aaa');
   page.video.at(0);            // the reloaded video starts from zero
   page.video.loaded(600);
   assert.equal(page.video.currentTime, 250);
   assert.equal(page.screen(), 'playing');
+  page.video.at(251);
+  assert.equal(page.el('status').className, '');
 });
 
-test('after three failures in a row the video counts as over', () => {
+test('after three failures with the server there the video counts as over', () => {
   const page = connectedPage();
   playing(page);
   page.video.at(250);
   for (let attempt = 1; attempt <= 3; attempt++) {
-    page.video.emit('error');
+    page.video.fail();
     page.advance(2000 * attempt);  // each retry waits longer
+    answer(page, 206);
     assert.deepEqual(page.socket.take('ended'), [], 'failure ' + attempt);
+    assert.equal(page.video.src, '/media/aaa');
   }
-  page.video.emit('error');
+  page.video.fail();
+  page.advance(8000);
+  answer(page, 206);
+  assert.deepEqual(page.socket.take('ended'), [{ type: 'ended', video_id: 'aaa' }]);
+  assert.equal(page.screen(), 'waiting');
+  assert.equal(page.el('status').className, '');
+});
+
+test('a server that is away is waited for, however long, and the film is kept', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(250);
+  page.video.fail();
+  let wait = 0;
+  for (let attempt = 1; attempt <= 25; attempt++) {
+    wait = Math.min(2000 * attempt, 30000);
+    page.advance(wait - 1);
+    assert.equal(asks(page), attempt - 1, 'too early, attempt ' + attempt);
+    page.advance(1);
+    answer(page, attempt % 2 ? 0 : 502);  // no answer at all, or a proxy's instead of the server's
+    assert.match(page.el('status-text').textContent, /Немає зв’язку/);
+  }
+  assert.equal(wait, 30000);
+  assert.equal(page.screen(), 'playing');
+  const sent = page.socket.take();
+  assert.equal(sent.filter((message) => message.type === 'ended').length, 0);
+  assert.equal(sent.pop().buffering, true);
+
+  page.advance(30000);
+  answer(page, 206);
+  page.video.loaded(600);
+  assert.equal(page.video.src, '/media/aaa');
+  assert.equal(page.video.currentTime, 250);
+  // The next real failure is the first one again: the outage was not the video's fault.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    page.video.fail();
+    page.advance(30000);
+    answer(page, 206);
+  }
+  assert.deepEqual(page.socket.take('ended'), []);
+});
+
+test('a server that does not answer the question in ten seconds is away', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.fail();
+  page.advance(2000);
+  const asked = page.request('GET', '/media/aaa');
+  page.advance(10000);
+  assert.equal(asked.aborted, true);
+  assert.match(page.el('status-text').textContent, /Немає зв’язку/);
+  page.advance(4000);
+  assert.equal(asks(page), 2);
+});
+
+test('a video waiting for the server is reloaded as soon as the connection is back', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(250);
+  page.socket.close();
+  page.video.fail();
+  page.advance(2000);
+  answer(page, 0);
+  page.advance(1000);  // the socket's own retry; the video's is three seconds away
+  assert.equal(asks(page), 1);
+  page.socket.open();
+  assert.equal(asks(page), 2);
+  answer(page, 206);
+  assert.equal(page.video.src, '/media/aaa');
+});
+
+test('a download that broke off is never counted against the video', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(250);
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    page.video.fail(2);
+    page.advance(2000 * attempt);
+    answer(page, 206);
+  }
+  assert.equal(asks(page), 6);
+  assert.deepEqual(page.socket.take('ended'), []);
+  assert.equal(page.screen(), 'playing');
+});
+
+test('a video that breaks again and again with the server there is given up in the end', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(250);
+  for (let attempt = 1; attempt <= 20; attempt++) {
+    page.video.fail(2);
+    page.advance(Math.min(2000 * attempt, 30000));
+    answer(page, 206);
+    assert.equal(asks(page), attempt);
+    assert.deepEqual(page.socket.take('ended'), [], 'reload ' + attempt);
+  }
+  page.video.fail(2);
+  page.advance(30000);
+  answer(page, 206);
+  assert.deepEqual(page.socket.take('ended'), [{ type: 'ended', video_id: 'aaa' }]);
+});
+
+test('a pause or a play pressed while a video is being reloaded decides how it comes back', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(250);
+  page.video.fail(2);
+  page.socket.command('pause');
+  assert.equal(page.el('status').className, '');
+  const plays = page.video.plays;
+  page.advance(2000);
+  answer(page, 0);          // still away: the next attempt remembers the pause too
+  page.advance(4000);
+  answer(page, 206);
+  page.video.loaded(600);
+  assert.equal(page.video.plays, plays);
+  assert.equal(page.video.currentTime, 250);
+  assert.equal(page.socket.state().paused, true);
+
+  const other = connectedPage();
+  playing(other);
+  other.video.at(250);
+  other.socket.command('pause');
+  other.video.fail(2);
+  other.socket.command('play');
+  const before = other.video.plays;
+  other.advance(2000);
+  answer(other, 206);
+  assert.equal(other.video.plays, before + 1);
+});
+
+test('a video the server no longer has counts as over at once', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.fail();
+  page.advance(2000);
+  answer(page, 404);
   assert.deepEqual(page.socket.take('ended'), [{ type: 'ended', video_id: 'aaa' }]);
   assert.equal(page.screen(), 'waiting');
 });
@@ -415,11 +574,13 @@ test('ten seconds of playback after a failure make the next one count as the fir
   playing(page);
   page.video.at(250);
   for (let round = 0; round < 5; round++) {
-    page.video.emit('error');
+    page.video.fail();
     page.advance(2000);
+    answer(page, 206);
     page.video.loaded(600);
     page.video.at(page.video.currentTime + 11);
   }
+  assert.equal(asks(page), 5);
   assert.deepEqual(page.socket.take('ended'), []);
   assert.equal(page.screen(), 'playing');
 });
@@ -427,15 +588,298 @@ test('ten seconds of playback after a failure make the next one count as the fir
 test('a retry does not bring back a video that was stopped or replaced meanwhile', () => {
   const page = connectedPage();
   playing(page);
-  page.video.emit('error');
+  page.video.fail();
   page.socket.command('load', { video_id: 'bbb', name: 'Інший.mp4' });
   page.advance(10000);
+  assert.equal(asks(page), 0);
   assert.equal(page.video.src, '/media/bbb');
 
-  page.video.emit('error');
+  page.video.fail();
+  page.advance(2000);
+  const asked = page.request('GET', '/media/bbb');
   page.socket.command('stop');
-  page.advance(10000);
+  assert.equal(asked.aborted, true);
+  page.advance(60000);
   assert.equal(page.video.src, '');
+  assert.equal(asks(page), 1);
+});
+
+test('a video that failed while paused is reloaded and stays paused', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(250);
+  page.socket.command('pause');
+  const plays = page.video.plays;
+  page.video.fail(2);
+  page.advance(2000);
+  answer(page, 206);
+  page.video.loaded(600);
+  assert.equal(page.video.src, '/media/aaa');
+  assert.equal(page.video.currentTime, 250);
+  assert.equal(page.video.plays, plays);
+  assert.equal(page.socket.state().paused, true);
+  assert.equal(page.el('status').className, '');
+});
+
+// ------------------------------------------------------------ a slow network
+
+test('a video that stands still without an error is reloaded from where it was', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(250);
+  page.advance(1000 + 20000 + 1999);  // noticed, twenty seconds without a sign of life, the usual wait
+  assert.equal(asks(page), 0);
+  page.advance(1);
+  answer(page, 206);
+  assert.equal(page.video.src, '/media/aaa');
+  page.video.loaded(600);
+  assert.equal(page.video.currentTime, 250);
+  assert.deepEqual(page.socket.take('ended'), []);
+});
+
+test('a video that plays, is paused, or is still downloading is left alone', () => {
+  const moving = connectedPage();
+  playing(moving);
+  for (let second = 1; second <= 60; second++) { moving.video.at(second); moving.advance(1000); }
+  assert.equal(asks(moving), 0);
+
+  const paused = connectedPage();
+  playing(paused);
+  paused.video.at(250);
+  paused.socket.command('pause');
+  paused.advance(120000);
+  assert.equal(asks(paused), 0);
+
+  const loading = connectedPage();
+  playing(loading);
+  loading.video.at(250);
+  for (let second = 1; second <= 60; second++) { loading.video.downloaded = 250 + second / 10; loading.advance(1000); }
+  assert.equal(asks(loading), 0);
+
+  // The header of a long film on a slow network: nothing to play or to count for a
+  // minute, but data keeps arriving.
+  const header = connectedPage();
+  header.socket.command('load', { video_id: 'aaa', name: 'Фільм.mp4' });
+  for (let second = 1; second <= 60; second++) { header.video.emit('progress'); header.advance(1000); }
+  assert.equal(asks(header), 0);
+  header.advance(23000);  // and then it stops arriving
+  assert.equal(asks(header), 1);
+});
+
+test('playback that ran dry is held until ten seconds are downloaded ahead', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(100);
+  page.advance(6000);  // past the moment after a load when a wait is expected
+  page.video.at(106);
+  page.socket.take();
+  const plays = page.video.plays;
+
+  page.video.starve(106.5);
+  assert.equal(page.video.paused, true);
+  const state = page.socket.state();
+  assert.equal(state.buffering, true);
+  assert.equal(state.paused, false);            // nobody pressed pause
+  assert.equal(page.el('bar').className, '');   // and the pause bar stays hidden
+  assert.equal(page.el('status').className, 'on');
+
+  page.video.downloaded = 111;
+  page.advance(1000);
+  assert.equal(page.video.plays, plays);
+  assert.match(page.el('status-text').textContent, /наперед… 50%$/);
+  page.video.downloaded = 116;
+  page.advance(1000);
+  assert.equal(page.video.plays, plays + 1);
+  assert.equal(page.video.paused, false);
+  page.video.emit('playing');
+  assert.equal(page.el('status').className, '');
+  assert.equal(page.socket.state().buffering, false);
+});
+
+test('every next stall asks for a larger reserve, up to thirty seconds', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(100);
+  page.advance(6000);
+  [10, 20, 30, 30].forEach((reserve, i) => {
+    const at = 106 + i * 40;
+    page.video.at(at);
+    const plays = page.video.plays;
+    page.video.starve(at);
+    page.video.downloaded = at + reserve - 1;
+    page.advance(1000);
+    assert.equal(page.video.plays, plays, 'too early with ' + reserve);
+    page.video.downloaded = at + reserve;
+    page.advance(1000);
+    assert.equal(page.video.plays, plays + 1, 'in time with ' + reserve);
+    page.video.emit('playing');
+  });
+});
+
+test('a hold ends with the end of the video, a full buffer, a press or a seek', () => {
+  function held() {
+    const page = connectedPage();
+    playing(page);
+    page.video.at(100);
+    page.advance(6000);
+    page.video.at(590);
+    page.video.starve(591);
+    assert.equal(page.video.paused, true);
+    return page;
+  }
+  const last = held();          // the rest of the video is less than the reserve
+  last.video.downloaded = 600;
+  last.advance(1000);
+  assert.equal(last.video.paused, false);
+
+  const full = held();          // the browser keeps no more than it has
+  full.video.downloaded = 593;
+  full.advance(5000);
+  assert.equal(full.video.paused, true);
+  full.advance(1000);
+  assert.equal(full.video.paused, false);
+
+  const idle = held();          // nor does a browser that downloads nothing while paused
+  idle.video.downloaded = 590.5;
+  idle.advance(4000);
+  assert.equal(idle.video.paused, true);
+  idle.advance(1000);
+  assert.equal(idle.video.paused, false);
+
+  const pressed = held();
+  pressed.socket.command('play');
+  assert.equal(pressed.video.paused, false);
+
+  const moved = held();
+  moved.video.seeking = true;
+  moved.video.emit('seeking');
+  assert.equal(moved.video.paused, false);
+});
+
+test('a pause pressed during a hold is a pause, and stays one', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(100);
+  page.advance(6000);
+  page.video.at(106);
+  page.video.starve(106);
+  page.socket.take();
+  page.socket.command('pause');
+  const state = page.socket.state();
+  assert.equal(state.paused, true);
+  assert.equal(state.buffering, false);
+  assert.equal(page.el('bar').className, 'on');
+  page.video.downloaded = 200;
+  page.advance(5000);
+  assert.equal(page.video.paused, true);
+});
+
+test('a wait right after a load or a seek is shown but is not a stall', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(1);
+  page.video.starve(1);
+  assert.equal(page.video.paused, false);
+  assert.equal(page.el('status').className, 'on');
+  page.video.at(2);
+  assert.equal(page.el('status').className, '');
+
+  page.advance(6000);
+  page.socket.command('seek', { value: 300 });
+  page.video.seeking = true;
+  page.video.emit('seeking');
+  page.video.starve(300);
+  page.video.seeking = false;
+  page.video.emit('seeked');
+  page.video.starve(300.5);
+  assert.equal(page.video.paused, false);
+});
+
+test('a browser that does not say what it has downloaded is not held', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(100);
+  page.advance(6000);
+  page.video.at(106);
+  page.video.emit('waiting');
+  assert.equal(page.video.paused, false);
+  assert.equal(page.el('status').className, 'on');
+  page.video.emit('playing');
+  assert.equal(page.el('status').className, '');
+});
+
+// The second stall of a video that has a light version.
+function stallTwice(page) {
+  page.video.at(100);
+  page.advance(6000);
+  page.video.at(106);
+  page.video.starve(106);
+  page.video.downloaded = 116;
+  page.advance(1000);
+  page.video.emit('playing');
+  page.video.at(120);
+  page.video.starve(120);
+}
+
+test('the second stall in a row switches to the light version, at the same place', () => {
+  const page = connectedPage();
+  page.socket.command('load', { video_id: 'aaa', name: 'Фільм.mp4', light: true });
+  page.video.loaded(600);
+  assert.equal(page.video.src, '/media/aaa');
+  stallTwice(page);
+  assert.equal(page.video.src, '/media/aaa?q=light');
+  assert.match(page.el('note').textContent, /легшу версію/);
+  page.video.at(0);
+  page.video.loaded(600);
+  assert.equal(page.video.currentTime, 120);
+  assert.equal(page.socket.state().light, true);
+
+  // The next videos start with it for half an hour, then the full one gets another chance.
+  page.socket.command('load', { video_id: 'bbb', name: 'Інший.mp4', light: true });
+  assert.equal(page.video.src, '/media/bbb?q=light');
+  page.socket.command('load', { video_id: 'ccc', name: 'Без легкої.mp4' });
+  assert.equal(page.video.src, '/media/ccc');
+  page.advance(30 * 60 * 1000);
+  page.socket.command('load', { video_id: 'bbb', name: 'Інший.mp4', light: true });
+  assert.equal(page.video.src, '/media/bbb');
+  assert.equal(page.socket.state().light, false);
+});
+
+test('without a light version, and with stalls far apart, the video stays as it is', () => {
+  const page = connectedPage();
+  playing(page);
+  stallTwice(page);
+  assert.equal(page.video.src, '/media/aaa');
+  assert.equal(page.video.paused, true);  // held for a larger reserve instead
+
+  const rare = connectedPage();
+  rare.socket.command('load', { video_id: 'aaa', name: 'Фільм.mp4', light: true });
+  rare.video.loaded(600);
+  rare.video.at(100);
+  rare.advance(6000);
+  [106, 300].forEach((at) => {
+    rare.video.at(at);
+    rare.video.starve(at);
+    rare.video.downloaded = at + 10;
+    rare.advance(1000);
+    rare.video.emit('playing');
+    for (let second = 1; second <= 301; second++) { rare.video.at(at + second / 10); rare.advance(1000); }
+  });
+  assert.equal(rare.video.src, '/media/aaa');
+});
+
+test('the light version is the one asked about and reloaded after a failure', () => {
+  const page = connectedPage();
+  page.socket.command('load', { video_id: 'aaa', name: 'Фільм.mp4', light: true });
+  page.video.loaded(600);
+  stallTwice(page);
+  page.video.loaded(600);
+  page.video.fail(2);
+  page.advance(2000);
+  const asked = page.requests.filter((r) => r.url.indexOf('/media/') === 0).pop();
+  assert.equal(asked.url, '/media/aaa?q=light');
+  asked.respond(206);
+  assert.equal(page.video.src, '/media/aaa?q=light');
 });
 
 // ------------------------------------------------------------- the connection
@@ -487,6 +931,21 @@ for (const [code, text] of [[4000, /іншому екрані/], [4001, /від�
     assert.equal(page.screen(), 'playing');
   });
 }
+
+test('a screen sent away while a video was being reloaded reloads it when it is back', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(250);
+  page.video.fail(2);
+  page.socket.close(4000);
+  page.advance(60000);
+  assert.equal(page.requests.filter((r) => r.url.indexOf('/media/') === 0).length, 0);
+  page.video.src = '';
+  page.click('takeover-btn');
+  assert.equal(page.video.src, '/media/aaa');
+  page.video.loaded(600);
+  assert.equal(page.video.currentTime, 250);
+});
 
 test('a projector that was unpaired goes back to the QR code', () => {
   const page = connectedPage();
