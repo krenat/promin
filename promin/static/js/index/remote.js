@@ -10,6 +10,7 @@ import { ICON_PAUSE, ICON_PLAY, displayName, formatDuration, message } from './u
 var ws = null;
 var wsRetry = 1000;
 var wsTimer = null;
+var wsRefused = false;  // the server will not have this page as a remote: asking again is no use
 var seeking = false;
 
 export function canCast() {
@@ -60,7 +61,7 @@ export function updateRemote() {
   // What the projector is struggling with, if anything: a paused video is not waiting.
   var notes = [];
   if (state.tvState.buffering && !state.tvState.paused) notes.push('Буферизація…');
-  if (state.tvState.light) notes.push('Легша версія: повільний інтернет');
+  if (state.tvState.light) notes.push('Показую легшу версію');
   var status = document.getElementById('r-status');
   status.hidden = !notes.length;
   status.textContent = notes.join(' · ');
@@ -119,7 +120,7 @@ function togglePlay() {
 
 export function connect() {
   clearTimeout(wsTimer);
-  if (ws && ws.readyState <= 1) return;
+  if (wsRefused || (ws && ws.readyState <= 1)) return;
   var scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
   var socket = new WebSocket(scheme + location.host + '/ws?role=remote');
   ws = socket;
@@ -153,6 +154,9 @@ export function connect() {
     // The server sends the queue again on reconnect (or nothing, if it is empty by then).
     state.queue = [];
     updateTv();
+    // A paired projector that has this page open is not a remote (1008). Without this it
+    // asked again every second for as long as the page was open, a video playing or not.
+    if (event.code === 1008) { wsRefused = true; return; }
     wsTimer = setTimeout(connect, wsRetry);
     wsRetry = Math.min(wsRetry * 2, 5000);
   };

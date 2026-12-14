@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .config import Settings
-from .encoding import LIGHT_KBPS, LIGHT_MAX_SHARE, LIGHT_WORTH, EncodingStore
+from .encoding import LIGHT_HEIGHT, LIGHT_KBPS, LIGHT_MAX_SHARE, LIGHT_WORTH, EncodingStore
 from .ffmpeg import (
     ProcessingError,
     build_ffmpeg_args,
@@ -40,7 +40,11 @@ JOB_PROCESS, JOB_LIGHT = 0, 1
 
 
 def needs_light(item: Video) -> bool:
-    """Whether a finished video is heavy enough for a light version to be worth making."""
+    """Whether a finished video is worth a light version: it takes many bits, which a slow
+    network does not carry, or its frame is large, which a weak projector does not decode."""
+    info = item["info"]
+    if info and (info.get("height") or 0) > LIGHT_HEIGHT:
+        return True
     kbps = 0.0
     if item["size"] and item["duration"]:
         kbps = item["size"] * 8 / item["duration"] / 1000
@@ -164,11 +168,18 @@ class Transcoder:
 
     def enqueue_missing_light(self) -> None:
         """Asks for the light version of every finished video nobody has looked at yet:
-        those processed before there were light versions, or while they were switched off."""
+        those processed before there were light versions, or while they were switched off.
+        One that was found to need none and by today's rule needs one (a large frame at a
+        modest bitrate) is looked at again."""
         if not self.encoding.get().light or self._queue is None:
             return
         for item in sorted(self.videos.list(), key=lambda item: item["created"]):
-            if item["status"] == "ready" and item["light"] is None:
+            if item["status"] != "ready":
+                continue
+            if item["light"] == 0 and needs_light(item):
+                self.videos.update(item["id"], light=None)
+                self.enqueue_light(item["id"])
+            elif item["light"] is None:
                 self.enqueue_light(item["id"])
 
     def cancel(self, video_id: str) -> None:

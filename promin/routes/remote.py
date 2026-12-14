@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
 
 from ..hub import REMOTE_ACTIONS, WS_DISMISSED, WS_REPLACED, WS_UNAUTHORIZED, clean_state
+from ..parsing import finite
 from ..services import Services
 from .deps import page, services, who
 
@@ -106,6 +107,25 @@ async def tv_message(svc: Services, message: Dict[str, Any]) -> None:
             await hub.send(hub.tv, {"type": "notice", "text": "Черга порожня"})
     elif kind == "test":
         svc.tvtest.report(message)
+    elif kind == "health":
+        log_health(message)
+
+
+def log_health(message: Dict[str, Any]) -> None:
+    """How playback is going, as the projector page reports it every half a minute and at
+    every stall: one line of the log. Afterwards it tells a slow network (nothing downloaded
+    ahead, stalls) from a slow projector (frames dropped with plenty downloaded)."""
+
+    def word(key: str) -> str:  # the page may send anything, and this goes into the log
+        return "".join(c for c in str(message.get(key) or "")[:64] if c.isalnum()) or "-"
+
+    log.info(
+        "playback %s video=%s light=%d pos=%.0f ahead=%.1f frames=%d dropped=%d stalls=%d",
+        word("why"), word("video_id"), bool(message.get("light")),
+        finite(message.get("position")), finite(message.get("ahead")),
+        finite(message.get("frames")), finite(message.get("dropped")),
+        finite(message.get("stalls")),
+    )
 
 
 async def dismiss_tv(svc: Services) -> None:

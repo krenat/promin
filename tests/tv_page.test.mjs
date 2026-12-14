@@ -868,6 +868,65 @@ test('without a light version, and with stalls far apart, the video stays as it 
   assert.equal(rare.video.src, '/media/aaa');
 });
 
+test('a projector that drops frames gets the light version, and the server hears how it goes', () => {
+  const page = connectedPage();
+  page.socket.command('load', { video_id: 'aaa', name: 'Фільм.mp4', light: true });
+  page.video.loaded(600);
+  const frames = { totalVideoFrames: 0, droppedVideoFrames: 0 };
+  page.video.getVideoPlaybackQuality = () => frames;
+  page.video.downloaded = 400;
+  let at = 100;
+  function watchFor(seconds, droppedShare) {
+    for (let second = 0; second < seconds; second++) {
+      at += 1;
+      frames.totalVideoFrames += 25;
+      frames.droppedVideoFrames += 25 * droppedShare;
+      page.video.at(at);
+      page.advance(1000);
+    }
+  }
+  page.socket.take();
+
+  // A frame dropped now and then is nothing: the full version stays.
+  watchFor(40, 0.04);
+  assert.equal(page.video.src, '/media/aaa');
+  const ticks = page.socket.take('health');
+  assert.equal(ticks.length, 1);
+  assert.deepEqual(
+    [ticks[0].why, ticks[0].video_id, ticks[0].light, ticks[0].stalls], ['tick', 'aaa', false, 0]
+  );
+  assert.equal(ticks[0].ahead, 400 - ticks[0].position);
+  assert.equal(ticks[0].frames, 25 * 30);
+
+  // Nearly half of the frames dropped, with plenty downloaded: the projector is too slow.
+  watchFor(30, 0.4);
+  assert.equal(page.video.src, '/media/aaa?q=light');
+  assert.match(page.el('note').textContent, /не встигає/);
+  const reports = page.socket.take('health');
+  const whys = reports.map((message) => message.why);
+  assert.ok(whys.includes('slow') && whys.includes('light'), whys.join());
+  // It goes on from where the switch was made, some twenty seconds into the trouble.
+  const switched = reports[whys.indexOf('light')].position;
+  assert.ok(switched > 150 && switched < 170, String(switched));
+  page.video.at(0);
+  page.video.loaded(600);
+  assert.equal(page.video.currentTime, switched);
+
+  // A video without a light version is left as it is, and the server still hears of it.
+  const plain = connectedPage();
+  playing(plain);
+  plain.video.getVideoPlaybackQuality = () => frames;
+  plain.video.downloaded = 400;
+  for (let second = 0; second < 40; second++) {
+    frames.totalVideoFrames += 25;
+    frames.droppedVideoFrames += 10;
+    plain.video.at(200 + second);
+    plain.advance(1000);
+  }
+  assert.equal(plain.video.src, '/media/aaa');
+  assert.ok(plain.socket.take('health').some((message) => message.why === 'slow'));
+});
+
 test('the light version is the one asked about and reloaded after a failure', () => {
   const page = connectedPage();
   page.socket.command('load', { video_id: 'aaa', name: 'Фільм.mp4', light: true });

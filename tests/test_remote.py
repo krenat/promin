@@ -175,6 +175,23 @@ def test_a_failed_connection_is_logged(client, caplog):
     assert "A remote connection failed" in caplog.text
 
 
+def test_the_projector_reports_how_playback_goes(client, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="promin.routes.remote")
+    with client.websocket_connect("/ws?role=tv") as tv, client.websocket_connect("/ws?role=remote") as remote:
+        tv.send_json({
+            "type": "health", "why": "stall", "video_id": "abc\nINFO forged", "light": True,
+            "position": 601.4, "ahead": 0.25, "frames": 15000, "dropped": "many", "stalls": 3,
+        })
+        # The reports are for the log, not for the remotes: the next thing they hear is the state.
+        tv.send_json(tv_state(video_id="abc"))
+        while remote.receive_json()["type"] != "state":
+            pass
+    line = "playback stall video=abcINFOforged light=1 pos=601 ahead=0.2 frames=15000 dropped=0 stalls=3"
+    assert line in caplog.text
+
+
 def test_tv_page_asks_for_fullscreen_on_start(anon):
     page = anon.get("/static/js/tv.js").text
     assert "requestFullscreen" in page and "webkitRequestFullscreen" in page
