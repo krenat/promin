@@ -88,7 +88,8 @@ api('GET', '/api/me')
     document.getElementById('users-link').hidden = !state.isAdmin;
     document.getElementById('settings-link').hidden = !state.canManage;
     offerLinks(state.canManage && me.links);
-    connect();
+    // A paired projector only shows: the server refuses it as a remote.
+    if (state.canManage) connect();
     return refresh();
   })
   .catch(function () {});

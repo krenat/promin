@@ -87,6 +87,21 @@
   var light = false;        // the light version is the one showing
   var lightUntil = 0;       // until when new videos start with the light version
 
+  // A projector too weak for the picture stalls nowhere: it drops frames, and the film
+  // jerks. When a good share of the frames is dropped for some time in a row, the light
+  // version, which has a smaller frame, is shown instead.
+  var DROP_WINDOW = 10000;  // frames are counted over this long,
+  var DROP_SHARE = 0.15;    // this share of them dropped is a bad window,
+  var DROP_WINDOWS = 2;     // and this many bad windows in a row are enough
+  var frameMark = null;     // the counts at the start of the window, and when that was
+  var badWindows = 0;
+
+  // The server keeps a line about how playback goes, every this many seconds and at every
+  // stall: afterwards it tells a slow network from a slow projector.
+  var HEALTH_SECONDS = 30;
+  var healthTick = 0;
+  var stallTotal = 0;       // stalls of this video, however far apart
+
   // No error and no movement: a connection that hangs says nothing. After this long
   // without a second played or downloaded the video is reloaded.
   var STUCK_SECONDS = 20;
@@ -261,9 +276,70 @@
     var now = Date.now();
     if (now - stallAt > STALL_MEMORY) stalls = 0;
     stalls++;
+    stallTotal++;
     stallAt = now;
-    if (stalls >= LIGHT_STALLS && current.light && !light) { useLight(); return; }
+    sendHealth('stall');
+    if (stalls >= LIGHT_STALLS && current.light && !light) {
+      useLight('Повільний інтернет: показую легшу версію');
+      return;
+    }
     hold();
+  }
+
+  // How many frames the browser has shown and dropped since the video loaded; null when
+  // it does not say.
+  function frameCounts() {
+    try {
+      if (video.getVideoPlaybackQuality) {
+        var quality = video.getVideoPlaybackQuality();
+        return { total: quality.totalVideoFrames || 0, dropped: quality.droppedVideoFrames || 0 };
+      }
+      if (typeof video.webkitDecodedFrameCount === 'number') {
+        return { total: video.webkitDecodedFrameCount, dropped: video.webkitDroppedFrameCount || 0 };
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function sendHealth(why) {
+    if (!current || !ws || ws.readyState !== 1) return;
+    var end = bufferedEnd();
+    var counts = frameCounts();
+    ws.send(JSON.stringify({
+      type: 'health',
+      why: why,
+      video_id: current.id,
+      light: light,
+      position: video.currentTime || 0,
+      ahead: end < 0 ? 0 : Math.max(0, end - (video.currentTime || 0)),
+      frames: counts ? counts.total : 0,
+      dropped: counts ? counts.dropped : 0,
+      stalls: stallTotal
+    }));
+  }
+
+  // Once a second: does the projector keep up with the picture?
+  function checkFrames() {
+    var now = Date.now();
+    var steady = current && started && !pending && !holding && !buffering && !test &&
+                 video.className === 'on' && !video.paused && !video.seeking &&
+                 now - movedAt > 5000;
+    var counts = steady ? frameCounts() : null;
+    if (!counts) { frameMark = null; return; }
+    if (!frameMark || counts.total < frameMark.total) {
+      frameMark = { at: now, total: counts.total, dropped: counts.dropped };
+      return;
+    }
+    if (now - frameMark.at < DROP_WINDOW) return;
+    var total = counts.total - frameMark.total;
+    var dropped = counts.dropped - frameMark.dropped;
+    frameMark = { at: now, total: counts.total, dropped: counts.dropped };
+    if (total < 50) return;  // too few to judge by
+    if (dropped <= total * DROP_SHARE) { badWindows = 0; return; }
+    if (++badWindows < DROP_WINDOWS) return;
+    badWindows = 0;
+    sendHealth('slow');
+    if (current.light && !light) useLight('Проектор не встигає за цим відео: показую легшу версію');
   }
 
   function hold() {
@@ -307,11 +383,12 @@
     try { window.localStorage.setItem(LIGHT_KEY, String(until)); } catch (e) {}
   }
 
-  function useLight() {
+  function useLight(why) {
     light = true;
     stalls = 0;
     remember(Date.now() + LIGHT_MEMORY);
-    showNote('Повільний інтернет: показую легшу версію');
+    showNote(why);
+    sendHealth('light');
     reload(current, lastPosition, false);
   }
 
@@ -321,6 +398,8 @@
     holding = false;
     resumeAt = position;
     movedAt = Date.now();
+    frameMark = null;
+    badWindows = 0;
     video.src = mediaUrl();
     setBuffering(!quiet);
     if (started && !quiet) play();
@@ -430,6 +509,7 @@
     tries++;
     errorPosition = position;
     pending = { item: item, position: position, soft: soft, quiet: quiet };
+    if (tries === 1) sendHealth('retry');  // the first of a row is news; the rest are the same
     setBuffering(!quiet, away ? AWAY_TEXT : 'Відновлюю показ…');
     clearTimeout(errorTimer);
     errorTimer = setTimeout(attempt, Math.min(RETRY_STEP * tries, RETRY_LIMIT));
@@ -601,6 +681,10 @@
     if (action === 'load') {
       forgetErrors();
       stalls = 0;
+      stallTotal = 0;
+      healthTick = 0;
+      frameMark = null;
+      badWindows = 0;
       current = { id: command.video_id, name: command.name, light: !!command.light };
       // A network that was too slow a while ago gets the light version from the start.
       light = current.light && Date.now() < lightUntil;
@@ -1045,7 +1129,13 @@
   setInterval(function () {
     checkHold();
     watch();
+    checkFrames();
     sendState();
+    // Only while a video is meant to be moving: a paused one has nothing new to say.
+    if (current && started && !pending && !paused() && ++healthTick >= HEALTH_SECONDS) {
+      healthTick = 0;
+      sendHealth('tick');
+    }
   }, 1000);
 
   try { lightUntil = Number(window.localStorage.getItem(LIGHT_KEY)) || 0; } catch (e) {}

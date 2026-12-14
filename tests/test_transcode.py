@@ -394,6 +394,10 @@ def test_only_a_heavy_video_is_worth_a_light_version():
     assert needs_light(video(info={"bitrate_kbps": 8000}))
     assert not needs_light(video(info={"bitrate_kbps": 3000}))
     assert not needs_light(video())
+    # A frame larger than the light one is worth it at any bitrate: a weak projector may
+    # not keep up with decoding it.
+    assert needs_light(video(size=22 * megabyte, duration=60.0, info={"height": 1080}))
+    assert not needs_light(video(size=22 * megabyte, duration=60.0, info={"height": 720}))
 
 
 def test_the_light_version_is_small_and_cheap():
