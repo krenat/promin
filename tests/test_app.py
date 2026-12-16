@@ -128,6 +128,17 @@ def test_projector_page_behaves():
     assert re.search(r"^. pass [1-9]", result.stdout, re.M), result.stdout
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
+def test_phone_player_recovers():
+    """What the player on the phone does when a video stops: see player.test.mjs."""
+    result = subprocess.run(
+        ["node", "--test", str(Path(__file__).with_name("player.test.mjs"))],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"^. pass [1-9]", result.stdout, re.M), result.stdout
+
+
 def test_projector_script_uses_no_newer_language_features():
     """tv.js has to run in the old browser of a projector, which stops at the first piece
     of syntax it does not know."""

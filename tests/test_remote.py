@@ -188,8 +188,20 @@ def test_the_projector_reports_how_playback_goes(client, caplog):
         tv.send_json(tv_state(video_id="abc"))
         while remote.receive_json()["type"] != "state":
             pass
-    line = "playback stall video=abcINFOforged light=1 pos=601 ahead=0.2 frames=15000 dropped=0 stalls=3"
+    line = "playback stall screen=projector video=abcINFOforged light=1 pos=601 ahead=0.2 frames=15000 dropped=0 stalls=3"
     assert line in caplog.text
+
+
+def test_a_phone_reports_what_stopped_its_video(client, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="promin.routes.remote")
+    with client.websocket_connect("/ws?role=remote") as remote:
+        remote.receive_json()
+        remote.send_json({"type": "health", "why": "damage", "video_id": "abc", "position": 465.3})
+        remote.send_json({"type": "command", "action": "pause"})
+        assert remote.receive_json()["type"] == "error"  # no projector; the report was read before
+    assert "playback damage screen=phone video=abc light=0 pos=465" in caplog.text
 
 
 def test_tv_page_asks_for_fullscreen_on_start(anon):

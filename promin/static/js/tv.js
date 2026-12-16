@@ -47,6 +47,11 @@
   // Reloads that the server answered and that brought no ten seconds of playback: a
   // video that breaks at the same place every time must not hold the queue for ever.
   var MAX_RELOADS = 20;
+  // Damage in the file stops the browser for good at that place, where other players go on.
+  // So the reloaded video continues this many seconds further. The first step is enough for
+  // a damaged moment; the browser reads from the keyframe before the new place, which may
+  // be before the damage too, so the next ones are longer.
+  var DAMAGE_SKIPS = [1, 4, 15];
   var RETRY_STEP = 2000;    // every reload in a row waits this much longer,
   var RETRY_LIMIT = 30000;  // up to this
   var ASK_TIMEOUT = 10000;  // a server silent for this long is away
@@ -60,6 +65,8 @@
   var broken = false;       // a reload was given up when this screen stopped being the projector
   var lastPosition = 0;     // where playback last was
   var errorPosition = 0;    // where it was when the last error happened
+  var rested = false;       // a person paused the video. When it fails the browser pauses it as
+                            // well, before the page hears of the failure
   var resumeAt = 0;         // where to continue once the reloaded video is ready
   var AWAY_TEXT = 'Немає зв’язку із сервером, пробую ще раз…';
 
@@ -136,7 +143,7 @@
     if (name !== 'playing') hideBar();
   }
 
-  // Paused by a person. While the page holds playback for the reserve the element is
+  // Paused right now. While the page holds playback for the reserve the element is
   // paused too, but nobody asked for a pause.
   function paused() {
     return video.paused && !holding;
@@ -204,6 +211,7 @@
   }
 
   function play() {
+    rested = false;
     holding = false;  // a person who presses play is not made to wait for the reserve
     if (pending) pending.quiet = false;  // and the video being reloaded will play
     var result = video.play();
@@ -224,6 +232,7 @@
   }
 
   function pause() {
+    rested = true;
     // A video that is being reloaded stays paused when it is back.
     if (pending) { pending.quiet = true; setBuffering(false); }
     if (!holding) { video.pause(); return; }
@@ -503,16 +512,17 @@
 
   // The video stopped. Wait a little, ask the server whether it is there, and reload the
   // video from where it was. `soft` is a stop that is the network's doing: it is not
-  // counted against the video.
-  function retry(item, position, soft, quiet) {
+  // counted against the video. `hurry` does without the wait for the first two tries.
+  function retry(item, position, soft, quiet, hurry) {
     holding = false;
     tries++;
     errorPosition = position;
     pending = { item: item, position: position, soft: soft, quiet: quiet };
-    if (tries === 1) sendHealth('retry');  // the first of a row is news; the rest are the same
+    if (tries === 1) sendHealth(hurry ? 'damage' : 'retry');  // the first of a row is news; the rest are the same
     setBuffering(!quiet, away ? AWAY_TEXT : 'Відновлюю показ…');
     clearTimeout(errorTimer);
-    errorTimer = setTimeout(attempt, Math.min(RETRY_STEP * tries, RETRY_LIMIT));
+    var wait = hurry && tries < 3 ? 0 : Math.min(RETRY_STEP * tries, RETRY_LIMIT);
+    errorTimer = setTimeout(attempt, wait);
   }
 
   function attempt() {
@@ -541,8 +551,23 @@
     if (!current || pending) return;
     // A download that broke off is the network's doing, and the browser says so. A video
     // that would not load at all looks the same as a server that is away: asking tells.
-    var soft = !!video.error && video.error.code === 2;
-    retry(current, lastPosition, soft, paused());
+    var code = video.error ? video.error.code : 0;
+    var quiet = rested || !started;
+    if (code === 3) {
+      // The picture or the sound here cannot be decoded, and will not be the next time.
+      var place = resumeAt > 0 ? resumeAt : video.currentTime || lastPosition;
+      var skip = DAMAGE_SKIPS[Math.min(errorCount, DAMAGE_SKIPS.length - 1)];
+      // Nothing is left after the damage: the video is over. Somebody who paused it there
+      // still finds it paused.
+      if (!quiet && video.duration && isFinite(video.duration) && place + skip >= video.duration) {
+        if (!tries) sendHealth('damage');
+        finished();
+        return;
+      }
+      retry(current, place + skip, false, quiet, true);
+      return;
+    }
+    retry(current, lastPosition, code === 2, quiet);
   }
 
   function trackPosition() {
@@ -1052,9 +1077,10 @@
     }, 2000);
   }
 
-  video.addEventListener('play', function () { updateBar(); sendState(); });
+  video.addEventListener('play', function () { rested = false; updateBar(); sendState(); });
   video.addEventListener('pause', function () {
     if (holding) return;  // the page's own doing, not a pause
+    if (!video.error && !pending) rested = true;
     showBar();
     sendState();
   });

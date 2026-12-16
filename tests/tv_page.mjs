@@ -28,7 +28,7 @@ function element(id) {
 }
 
 // A <video>: it plays when told to and otherwise does only what a test makes it do.
-function videoElement(id) {
+export function videoElement(id) {
   const node = element(id);
   Object.defineProperty(node, 'buffered', {
     get() {
@@ -56,11 +56,18 @@ function videoElement(id) {
     pause() { if (!this.paused) { this.paused = true; this.emit('pause'); } },
     load() { this.loads++; },
     // The file arrived: the length is known and the page can seek.
-    loaded(duration) { this.duration = duration; this.emit('loadedmetadata'); },
+    loaded(duration) { this.error = null; this.duration = duration; this.emit('loadedmetadata'); },
     // Playback reached this second.
     at(seconds) { this.currentTime = seconds; this.emit('timeupdate'); },
-    // The browser gave up on the video; code 2 is a download that broke off.
-    fail(code) { this.error = code ? { code } : null; this.emit('error'); },
+    // The browser gave up on the video; code 2 is a download that broke off, 3 is damage.
+    // It has paused the video by the time the page hears of it, as Chrome does.
+    fail(code) {
+      const played = !this.paused;
+      this.error = { code: code || 4 };
+      this.paused = true;
+      this.emit('error');
+      if (played) this.emit('pause');
+    },
     // Playback ran out of data, with the download this far.
     starve(downloaded) { this.downloaded = downloaded; this.emit('waiting'); },
   });

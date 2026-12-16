@@ -17,6 +17,13 @@ export function canCast() {
   return state.tvConnected && !!state.tvState && state.tvState.started;
 }
 
+// Tells the server's log what stopped a video that plays on this phone. Without a connection
+// it is not told: nobody waits for it.
+export function reportHealth(fields) {
+  if (!ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify(Object.assign({ type: 'health' }, fields)));
+}
+
 export function command(action, extra) {
   message.textContent = '';
   if (!ws || ws.readyState !== 1) {

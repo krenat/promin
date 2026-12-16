@@ -436,6 +436,64 @@ test('after three failures with the server there the video counts as over', () =
   assert.equal(page.el('status').className, '');
 });
 
+test('a damaged place in the file is skipped, further every time it does not help', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(250);
+  page.video.currentTime = 250.2;  // a little past the last report
+  let place = 250.2;
+  [1, 4, 15].forEach((skip, index) => {
+    page.video.fail(3);
+    page.advance(index < 2 ? 0 : 6000);  // the first two times without a wait
+    answer(page, 206);
+    page.video.at(0);
+    page.video.loaded(600);
+    place += skip;
+    assert.equal(page.video.currentTime, place);
+    assert.equal(page.video.paused, false);
+  });
+  // Ten seconds further the trouble is over: the next damage is skipped by a second again.
+  page.video.at(place + 11);
+  page.video.fail(3);
+  page.advance(0);
+  answer(page, 206);
+  page.video.loaded(600);
+  assert.equal(page.video.currentTime, place + 12);
+  assert.deepEqual(page.socket.take('ended'), []);
+});
+
+test('damage at the very end ends the video at once, unless it was paused there', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(599.5);
+  page.video.fail(3);
+  const sent = page.socket.take();
+  assert.equal(sent.filter((message) => message.type === 'ended').length, 1);
+  assert.equal(sent.filter((message) => message.why === 'damage').length, 1);
+
+  playing(page);
+  page.video.at(599.5);
+  page.video.pause();
+  page.video.fail(3);
+  page.advance(0);
+  answer(page, 206);
+  assert.deepEqual(page.socket.take('ended'), []);
+  assert.equal(page.video.paused, true);
+});
+
+test('a video damaged everywhere counts as over', () => {
+  const page = connectedPage();
+  playing(page);
+  page.video.at(250);
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    assert.deepEqual(page.socket.take('ended'), []);
+    page.video.fail(3);
+    page.advance(8000);
+    answer(page, 206);
+  }
+  assert.deepEqual(page.socket.take('ended'), [{ type: 'ended', video_id: 'aaa' }]);
+});
+
 test('a server that is away is waited for, however long, and the film is kept', () => {
   const page = connectedPage();
   playing(page);
