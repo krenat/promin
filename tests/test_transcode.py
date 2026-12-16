@@ -243,6 +243,12 @@ def spoil_audio(source: Path, out: Path, which: str) -> None:
 @needs_ffmpeg
 def test_video_with_hopeless_audio_is_kept_as_it_is(client, tmp_path, tmp_path_factory, small_clip):
     folder = tmp_path_factory.mktemp("hopeless")
+    # How much damage ffmpeg puts up with depends on its version: this one refuses to
+    # re-encode any sound, and does everything else.
+    picky = folder / "ffmpeg"
+    picky.write_text('#!/bin/sh\ncase "$*" in *aresample*) exit 69;; esac\nexec "%s" "$@"\n' % FFMPEG)
+    picky.chmod(0o755)
+    client.app.state.services.transcoder.ffmpeg = str(picky)
     whole, damaged = folder / "whole.mp4", folder / "damaged.mp4"
     whole.write_bytes(small_clip)
     spoil_audio(whole, damaged, "mod(n,10)")  # nine packets in ten
