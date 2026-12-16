@@ -169,6 +169,14 @@ def video_info(probe: Dict[str, Any]) -> Optional[VideoInfo]:
     }
 
 
+def audio_check_args(ffmpeg: str, src: Path) -> List[str]:
+    """Decodes the audio to nowhere; fails at the first place that does not decode."""
+    return [
+        ffmpeg, "-nostdin", "-v", "error", "-xerror", "-i", str(src),
+        "-map", "0:a:0?", "-f", "null", "-progress", "pipe:1", "-nostats", "-",
+    ]
+
+
 def build_ffmpeg_args(
     ffmpeg: str,
     src: Path,
@@ -179,11 +187,16 @@ def build_ffmpeg_args(
 ) -> List[str]:
     args = [ffmpeg, "-nostdin", "-y", "-v", "error", "-i", str(src)]
     args += ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"]
-    audio_rate = "%dk" % encoding.audio_bitrate_kbps
+    # Where the source has no sound, or has it damaged, silence is put in: without it all the
+    # sound after that place would come too early.
+    audio = [
+        "-c:a", "aac", "-b:a", "%dk" % encoding.audio_bitrate_kbps, "-ac", "2",
+        "-af", "aresample=async=1",
+    ]
     if plan["mode"] == "remux":
         args += ["-c", "copy"]
     elif plan["mode"] == "audio":
-        args += ["-c:v", "copy", "-c:a", "aac", "-b:a", audio_rate, "-ac", "2"]
+        args += ["-c:v", "copy", *audio]
     else:
         tone_map = hdr_filter if plan["hdr"] else None
         # Fit into the frame without upscaling; ffmpeg applies rotation by itself.
@@ -209,7 +222,7 @@ def build_ffmpeg_args(
             "-bufsize", "%dk" % (rate * 2),
             # A keyframe every 2 seconds, for fast seeking.
             "-force_key_frames", "expr:gte(t,n_forced*2)",
-            "-c:a", "aac", "-b:a", audio_rate, "-ac", "2",
+            *audio,
         ]
         if tone_map:
             args += ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]

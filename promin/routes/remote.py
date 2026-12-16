@@ -108,20 +108,21 @@ async def tv_message(svc: Services, message: Dict[str, Any]) -> None:
     elif kind == "test":
         svc.tvtest.report(message)
     elif kind == "health":
-        log_health(message)
+        log_health(message, "projector")
 
 
-def log_health(message: Dict[str, Any]) -> None:
+def log_health(message: Dict[str, Any], screen: str) -> None:
     """How playback is going, as the projector page reports it every half a minute and at
     every stall: one line of the log. Afterwards it tells a slow network (nothing downloaded
-    ahead, stalls) from a slow projector (frames dropped with plenty downloaded)."""
+    ahead, stalls) from a slow projector (frames dropped with plenty downloaded) and from a
+    damaged file. A phone that plays a video itself reports only what stopped it."""
 
     def word(key: str) -> str:  # the page may send anything, and this goes into the log
         return "".join(c for c in str(message.get(key) or "")[:64] if c.isalnum()) or "-"
 
     log.info(
-        "playback %s video=%s light=%d pos=%.0f ahead=%.1f frames=%d dropped=%d stalls=%d",
-        word("why"), word("video_id"), bool(message.get("light")),
+        "playback %s screen=%s video=%s light=%d pos=%.0f ahead=%.1f frames=%d dropped=%d stalls=%d",
+        word("why"), screen, word("video_id"), bool(message.get("light")),
         finite(message.get("position")), finite(message.get("ahead")),
         finite(message.get("frames")), finite(message.get("dropped")),
         finite(message.get("stalls")),
@@ -163,7 +164,11 @@ async def serve_remote(svc: Services, ws: WebSocket) -> None:
     try:
         while True:
             message = await ws.receive_json()
-            if isinstance(message, dict) and message.get("type") == "command":
+            if not isinstance(message, dict):
+                continue
+            if message.get("type") == "health":
+                log_health(message, "phone")
+            elif message.get("type") == "command":
                 error = await remote_command(svc, message, ws.state.who)
                 if error:
                     await hub.send(ws, {"type": "error", "message": error})

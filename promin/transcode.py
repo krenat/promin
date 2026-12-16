@@ -15,6 +15,7 @@ from .config import Settings
 from .encoding import LIGHT_HEIGHT, LIGHT_KBPS, LIGHT_MAX_SHARE, LIGHT_WORTH, EncodingStore
 from .ffmpeg import (
     ProcessingError,
+    audio_check_args,
     build_ffmpeg_args,
     detect_hdr_filter,
     plan_encode,
@@ -228,8 +229,28 @@ class Transcoder:
             # The settings in force when processing starts apply to the whole video.
             encoding = self.encoding.get()
             plan = plan_encode(await self._probe(src), encoding)
+            damaged = False
+            if plan["mode"] == "remux":
+                # Damaged sound must not be copied: a browser stops the video for good there.
+                # Re-encoded, it only loses that moment. The duration is not given, so that
+                # the check does not pass for progress.
+                code, _ = await self._ffmpeg(audio_check_args(self.ffmpeg, src), video_id, 0)
+                if self.videos.get(video_id) is None:  # deleted while checking
+                    remove_files(settings, video_id)
+                    return
+                if code != 0:
+                    log.warning("The audio of %s is damaged: re-encoding it", video_id)
+                    plan["mode"] = "audio"
+                    damaged = True
             args = build_ffmpeg_args(self.ffmpeg, src, tmp, plan, encoding, self.hdr_filter)
             code, err = await self._ffmpeg(args, video_id, plan["duration"])
+            if code != 0 and damaged and self.videos.get(video_id) is not None:
+                # Next to nothing of the sound decodes, or this ffmpeg does not know its kind.
+                # The picture may still be worth watching, and a phone may know better.
+                log.warning("The audio of %s cannot be re-encoded: copying it as it is", video_id)
+                plan["mode"] = "remux"
+                args = build_ffmpeg_args(self.ffmpeg, src, tmp, plan, encoding, self.hdr_filter)
+                code, err = await self._ffmpeg(args, video_id, plan["duration"])
 
             if self.videos.get(video_id) is None:  # deleted while processing
                 remove_files(settings, video_id)

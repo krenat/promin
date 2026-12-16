@@ -212,6 +212,84 @@ def test_surround_ac3_audio_is_converted_without_touching_video(client, tmp_path
     assert stream_md5(ready, "0:v:0") == stream_md5(source, "0:v:0")
 
 
+def audio_errors(path: Path) -> str:
+    return subprocess.run(
+        [FFMPEG, "-v", "error", "-i", str(path), "-map", "0:a:0", "-f", "null", "-"],
+        check=True, capture_output=True, text=True,
+    ).stderr
+
+
+def audio_duration(path: Path) -> float:
+    """How much sound there really is, whatever the timestamps say."""
+    pcm = subprocess.run(
+        [FFMPEG, "-v", "quiet", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", "8000",
+         "-f", "s16le", "-"],
+        check=True, capture_output=True,
+    ).stdout
+    return len(pcm) / 2 / 8000
+
+
+def spoil_audio(source: Path, out: Path, which: str) -> None:
+    """Spoils every byte of the audio packets that the expression picks by their number n."""
+    subprocess.run(
+        [
+            FFMPEG, "-v", "error", "-y", "-i", str(source), "-c", "copy",
+            "-bsf:a", "noise=amount='if(%s,1,0)'" % which, str(out),
+        ],
+        check=True,
+    )
+
+
+@needs_ffmpeg
+def test_video_with_hopeless_audio_is_kept_as_it_is(client, tmp_path, tmp_path_factory, small_clip):
+    folder = tmp_path_factory.mktemp("hopeless")
+    # How much damage ffmpeg puts up with depends on its version: this one refuses to
+    # re-encode any sound, and does everything else.
+    picky = folder / "ffmpeg"
+    picky.write_text('#!/bin/sh\ncase "$*" in *aresample*) exit 69;; esac\nexec "%s" "$@"\n' % FFMPEG)
+    picky.chmod(0o755)
+    client.app.state.services.transcoder.ffmpeg = str(picky)
+    whole, damaged = folder / "whole.mp4", folder / "damaged.mp4"
+    whole.write_bytes(small_clip)
+    spoil_audio(whole, damaged, "mod(n,10)")  # nine packets in ten
+    video = wait_done(client, upload(client, damaged.read_bytes()).json()["id"])
+    assert video["status"] == "ready", video["error"]
+    ready = tmp_path / "videos" / (video["id"] + ".mp4")
+    assert stream_md5(ready, "0:v:0") == stream_md5(damaged, "0:v:0")
+    assert stream_md5(ready, "0:a:0") == stream_md5(damaged, "0:a:0")
+
+
+@needs_ffmpeg
+def test_damaged_audio_is_reencoded_without_touching_video(client, tmp_path, tmp_path_factory):
+    folder = tmp_path_factory.mktemp("damaged")
+    whole, damaged = folder / "whole.mp4", folder / "damaged.mp4"
+    subprocess.run(
+        [
+            FFMPEG, "-v", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30",
+            "-f", "lavfi", "-i", "sine=frequency=440",
+            "-t", "20", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ac", "2", str(whole),
+        ],
+        check=True,
+    )
+    spoil_audio(whole, damaged, "eq(mod(n,20),10)")  # one packet in twenty
+    assert audio_errors(damaged)
+
+    video = wait_done(client, upload(client, damaged.read_bytes()).json()["id"])
+    assert video["status"] == "ready", video["error"]
+    ready = tmp_path / "videos" / (video["id"] + ".mp4")
+    assert audio_errors(ready) == ""
+    assert stream_md5(ready, "0:v:0") == stream_md5(damaged, "0:v:0")
+    # What was lost is silence now: the sound does not run ahead of the picture.
+    assert abs(audio_duration(ready) - 20) < 0.2
+
+    # Sound that is whole is copied as it is.
+    video = wait_done(client, upload(client, whole.read_bytes()).json()["id"])
+    ready = tmp_path / "videos" / (video["id"] + ".mp4")
+    assert stream_md5(ready, "0:a:0") == stream_md5(whole, "0:a:0")
+
+
 def test_transcoded_bitrate_follows_the_source():
     # A low-bitrate original is not inflated to the configured ceiling.
     plan = plan_encode(fake_probe(codec_name="mpeg4", bit_rate="2000000"), SETTINGS)
